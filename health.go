@@ -1722,9 +1722,17 @@ type HealthInfoVersionStruct struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// ServerHealthInfo - Connect to a minio server and call Health Info Management API
-// to fetch server's information represented by HealthInfo structure
-func (adm *AdminClient) ServerHealthInfo(ctx context.Context, types []HealthDataType, deadline time.Duration, anonymize string) (*http.Response, string, error) {
+const (
+	// HealthInfoFramesParam is the healthinfo query parameter that selects
+	// what each streamed frame carries.
+	HealthInfoFramesParam = "frames"
+	// HealthInfoFramesDelta asks for frames that carry only the section
+	// collected since the previous frame. Without it every frame carries
+	// the whole report collected so far.
+	HealthInfoFramesDelta = "delta"
+)
+
+func healthInfoQuery(types []HealthDataType, deadline time.Duration, anonymize string) url.Values {
 	v := url.Values{}
 	v.Set("deadline", deadline.Truncate(1*time.Second).String())
 	v.Set("anonymize", anonymize)
@@ -1734,6 +1742,92 @@ func (adm *AdminClient) ServerHealthInfo(ctx context.Context, types []HealthData
 	for _, d := range types {
 		v.Set(string(d), "true")
 	}
+	return v
+}
+
+// HealthInfoOpts selects what CollectHealthInfo asks the server for.
+type HealthInfoOpts struct {
+	Types []HealthDataType
+	// Deadline bounds collection on the server. Under one second, the
+	// server's default applies.
+	Deadline  time.Duration
+	Anonymize string
+}
+
+// CollectHealthInfo asks the server for a health report in delta frames,
+// merges every frame into one HealthInfo and returns it.
+//
+// Each frame carries the whole current value of the sections it names, and
+// between frames the server only adds to a section, so decoding every frame
+// into the same HealthInfo yields the server's whole report. A server that
+// ignores the request sends whole-report frames, which merge to the same
+// result.
+//
+// onFrame, when non-nil, is called after each frame with the report so far.
+// That report shares memory with the one still being decoded, so onFrame
+// must not keep it, or anything in it, after it returns. When the stream
+// breaks before the server ends it, CollectHealthInfo returns the partial
+// report together with the error.
+func (adm *AdminClient) CollectHealthInfo(ctx context.Context, opts HealthInfoOpts, onFrame func(HealthInfo)) (HealthInfo, error) {
+	v := healthInfoQuery(opts.Types, opts.Deadline, opts.Anonymize)
+	if opts.Deadline < time.Second {
+		v.Del("deadline")
+	}
+	v.Set(HealthInfoFramesParam, HealthInfoFramesDelta)
+
+	resp, err := adm.executeMethod(
+		ctx, "GET", requestData{
+			relPath:     adminAPIPrefix + "/healthinfo",
+			queryValues: v,
+		},
+	)
+	if err != nil {
+		closeResponse(resp)
+		return HealthInfo{}, err
+	}
+	// Close without draining: after a decode error the rest of the stream
+	// can run until the server's deadline.
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return HealthInfo{}, httpRespToErrorResponse(resp)
+	}
+
+	var info HealthInfo
+	decoder := json.NewDecoder(resp.Body)
+	for frames := 0; ; frames++ {
+		if err = decoder.Decode(&info); err != nil {
+			if frames == 0 {
+				if errors.Is(err, io.EOF) {
+					err = io.ErrUnexpectedEOF
+				}
+				return HealthInfo{}, err
+			}
+			if errors.Is(err, io.EOF) {
+				return info, nil
+			}
+			return info, err
+		}
+		if frames == 0 {
+			if info.Error != "" {
+				return HealthInfo{}, errors.New(info.Error)
+			}
+			if info.Version != HealthInfoVersion {
+				return HealthInfo{}, fmt.Errorf("unsupported health info version %q", info.Version)
+			}
+		}
+		if onFrame != nil {
+			onFrame(info)
+		}
+	}
+}
+
+// ServerHealthInfo - Connect to a minio server and call Health Info Management API
+// to fetch server's information represented by HealthInfo structure.
+// Each frame after the version carries the whole report collected so far, so
+// the last frame holds the whole report; CollectHealthInfo merges it for you.
+func (adm *AdminClient) ServerHealthInfo(ctx context.Context, types []HealthDataType, deadline time.Duration, anonymize string) (*http.Response, string, error) {
+	v := healthInfoQuery(types, deadline, anonymize)
 
 	resp, err := adm.executeMethod(
 		ctx, "GET", requestData{
