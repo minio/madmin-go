@@ -838,6 +838,48 @@ func TestCollectHealthInfoBrokenStream(t *testing.T) {
 		}
 	})
 
+	t.Run("malformed later frame", func(t *testing.T) {
+		frames := append([][]byte{}, delta[:3]...)
+		frames = append(frames, []byte(`{"sys":}`), delta[3])
+		client := newHealthTestClient(t, streamHealthFrames(frames, nil))
+		got, err := client.CollectHealthInfo(context.Background(), HealthInfoOpts{}, nil)
+		var syntaxErr *json.SyntaxError
+		if !errors.As(err, &syntaxErr) {
+			t.Fatalf("err = %v, want a *json.SyntaxError", err)
+		}
+		if got.Version != HealthInfoVersion || len(got.Sys.CPUInfo) != 2 || len(got.Sys.Partitions) != 1 {
+			t.Fatalf("partial report lost the frames before the malformed one: %s", mustJSON(t, got))
+		}
+	})
+
+	// A frame that is valid JSON but does not fit HealthInfo is decoded
+	// part way: node-2 would take over node-1's errors.
+	for name, bad := range map[string]string{
+		"mistyped field":   `{"sys":{"errors":[{"addr":"node-2","errors":17}]}}`,
+		"unmarshaler fail": `{"sys":{"errors":[{"addr":"node-2"}]},"timestamp":"not a time"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			frames := [][]byte{
+				delta[0],
+				[]byte(`{"sys":{"errors":[{"addr":"node-1","errors":["xfs"]}]}}`),
+				[]byte(bad),
+				delta[1],
+			}
+			client := newHealthTestClient(t, streamHealthFrames(frames, nil))
+			calls := 0
+			got, err := client.CollectHealthInfo(context.Background(), HealthInfoOpts{}, func(HealthInfo) { calls++ })
+			if err == nil {
+				t.Fatal("expected a decode error, got nil")
+			}
+			if calls != 2 {
+				t.Fatalf("onFrame called %d times, want 2", calls)
+			}
+			if !reflect.DeepEqual(got, HealthInfo{}) {
+				t.Fatalf("partly decoded report reached the caller: %s", mustJSON(t, got))
+			}
+		})
+	}
+
 	t.Run("client cancel", func(t *testing.T) {
 		client := newHealthTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			streamHealthFrames(delta[:2], nil)(w, r)

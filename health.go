@@ -1767,7 +1767,9 @@ type HealthInfoOpts struct {
 // That report shares memory with the one still being decoded, so onFrame
 // must not keep it, or anything in it, after it returns. When the stream
 // breaks before the server ends it, CollectHealthInfo returns the partial
-// report together with the error.
+// report together with the error. A frame that does not decode into
+// HealthInfo returns an empty report with the error instead, because
+// decoding it may already have changed part of the report.
 func (adm *AdminClient) CollectHealthInfo(ctx context.Context, opts HealthInfoOpts, onFrame func(HealthInfo)) (HealthInfo, error) {
 	v := healthInfoQuery(opts.Types, opts.Deadline, opts.Anonymize)
 	if opts.Deadline < time.Second {
@@ -1796,11 +1798,19 @@ func (adm *AdminClient) CollectHealthInfo(ctx context.Context, opts HealthInfoOp
 	var info HealthInfo
 	decoder := json.NewDecoder(resp.Body)
 	for frames := 0; ; frames++ {
+		offset := decoder.InputOffset()
 		if err = decoder.Decode(&info); err != nil {
 			if frames == 0 {
 				if errors.Is(err, io.EOF) {
 					err = io.ErrUnexpectedEOF
 				}
+				return HealthInfo{}, err
+			}
+			// Decode moves the offset past a frame once it has read all of
+			// it, before decoding it into info. An error after that point
+			// came from decoding, which may have set some of info from this
+			// frame next to stale values from earlier ones.
+			if decoder.InputOffset() != offset {
 				return HealthInfo{}, err
 			}
 			if errors.Is(err, io.EOF) {
