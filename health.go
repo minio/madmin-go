@@ -1560,11 +1560,16 @@ type TablesHealthInfo struct {
 // TablesSizeTotals sums the live file sizes of the measured tables, read from
 // each table's current snapshot manifests. It is an AIStor extension.
 type TablesSizeTotals struct {
-	DataBytes     uint64 `json:"data_bytes,omitempty"`
-	DeleteBytes   uint64 `json:"delete_bytes,omitempty"`
-	DeleteFiles   uint64 `json:"delete_files,omitempty"`
+	DataBytes   uint64 `json:"data_bytes,omitempty"`
+	DeleteBytes uint64 `json:"delete_bytes,omitempty"`
+	// DeleteFiles counts distinct delete file paths.
+	DeleteFiles uint64 `json:"delete_files,omitempty"`
+	// MetadataBytes covers metadata files, manifest lists, manifests and
+	// statistics files.
 	MetadataBytes uint64 `json:"metadata_bytes,omitempty"`
 
+	// MeasuredTables plus UnmeasuredTables covers all tables outside the
+	// system warehouse.
 	MeasuredTables   int64 `json:"measured_tables,omitempty"`
 	UnmeasuredTables int64 `json:"unmeasured_tables,omitempty"`
 }
