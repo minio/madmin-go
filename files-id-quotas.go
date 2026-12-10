@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -169,6 +170,108 @@ func (adm *AdminClient) SetFilesExportQuotaGrace(ctx context.Context, export str
 	err = adm.filesWrite(ctx, filesWriteRequest{
 		method: http.MethodPut, reqData: requestData{relPath: relPath},
 		in: change, out: &resp, repeatUnknown: true,
+	})
+	return resp, err
+}
+
+// FilesProjectState is how far putting a directory in a project has come.
+type FilesProjectState string
+
+const (
+	// FilesProjectRunning is a walk over the directory still running.
+	FilesProjectRunning FilesProjectState = "running"
+	// FilesProjectDone is a directory whose every entry is in the project.
+	FilesProjectDone FilesProjectState = "done"
+	// FilesProjectFailed is a walk that stopped; the entries it set stay set,
+	// and setting the project again finishes the rest.
+	FilesProjectFailed FilesProjectState = "failed"
+)
+
+// FilesProject is one directory of an export put in a project. A project
+// quota counts every file in the project, whoever owns it. As on XFS and ext4
+// (chattr -p N +P), the directory passes its project to every new entry under
+// it, and a rename into it of a file of another project fails with EXDEV. NFS
+// has no attribute for a project, so a client can neither see nor set one.
+type FilesProject struct {
+	// Path is the directory, absolute within the export, as it was named when
+	// it was put in the project.
+	Path    string            `json:"path"`
+	Project uint32            `json:"project"`
+	State   FilesProjectState `json:"state"`
+
+	// Inodes is how many entries the walk has set so far, as the node that
+	// runs it reports; 0 once another node, or an earlier run, finished it.
+	Inodes uint64 `json:"inodes"`
+
+	// Error is why a FilesProjectFailed walk stopped.
+	Error string `json:"error,omitempty"`
+}
+
+// FilesProjects is every directory of an export put in a project.
+type FilesProjects struct {
+	Name     string         `json:"name"`
+	ExportID uint64         `json:"exportID"`
+	Projects []FilesProject `json:"projects"`
+}
+
+// MarshalJSON encodes a nil Projects as [].
+func (p FilesProjects) MarshalJSON() ([]byte, error) {
+	type plain FilesProjects
+	if p.Projects == nil {
+		p.Projects = []FilesProject{}
+	}
+	return json.Marshal(plain(p))
+}
+
+// filesProjectBody is the body of SetFilesExportProject. Project carries no
+// omitempty: 0 takes the directory out of any project.
+type filesProjectBody struct {
+	Path    string `json:"path"`
+	Project uint32 `json:"project"`
+}
+
+// FilesExportProjects returns the directories of an export put in a project.
+// export is a name or a numeric export id, sent as given.
+func (adm *AdminClient) FilesExportProjects(ctx context.Context, export string) (FilesProjects, error) {
+	relPath, err := filesExportPath(export, "/projects")
+	if err != nil {
+		return FilesProjects{}, err
+	}
+	var resp FilesProjects
+	err = adm.filesJSON(ctx, requestData{relPath: relPath}, &resp)
+	return resp, err
+}
+
+// SetFilesExportProject puts the directory at path, absolute within the
+// export, and everything under it in project, as xfs_quota project -s does:
+// every entry already under it moves to the project with its usage, and every
+// new one takes it. Project 0 takes the directory out of any project. No entry
+// is refused for a quota, so a project can end up over its limit.
+//
+// The export walks the directory on its own and the call returns at once;
+// FilesExportProjects shows how far the walk got. Setting the same project
+// again is harmless, so a request whose outcome is unknown is repeated. A walk
+// already running on the same path refuses another with FilesErrNodeBusy, which
+// a repeat meets when the unknown attempt did start the walk.
+//
+// A path that is not absolute, or names "." or "..", is refused locally.
+func (adm *AdminClient) SetFilesExportProject(ctx context.Context, export, path string, project uint32) (FilesProjects, error) {
+	if !strings.HasPrefix(path, "/") {
+		return FilesProjects{}, fmt.Errorf("invalid path %q: want one absolute within the export, such as /teamA", path)
+	}
+	for _, name := range strings.Split(path, "/") {
+		if name == "." || name == ".." {
+			return FilesProjects{}, fmt.Errorf("invalid path %q: \".\" and \"..\" are not allowed in it", path)
+		}
+	}
+	relPath, err := filesExportPath(export, "/projects")
+	if err != nil {
+		return FilesProjects{}, err
+	}
+	var resp FilesProjects
+	err = adm.filesWrite(ctx, filesWriteRequest{
+		method: http.MethodPut, reqData: requestData{relPath: relPath},
+		in: filesProjectBody{Path: path, Project: project}, out: &resp, repeatUnknown: true,
 	})
 	return resp, err
 }
