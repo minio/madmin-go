@@ -19,7 +19,10 @@
 package madmin
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"testing"
 )
@@ -245,4 +248,102 @@ func compareARNs(a, b ARN) (bool, string) {
 		return false, fmt.Sprintf("Bucket mismatch: %q != %q", a.Bucket, b.Bucket)
 	}
 	return true, ""
+}
+
+// TestInfoMessageWarnings checks the JSON and msgp encoding of InfoMessage.Warnings.
+func TestInfoMessageWarnings(t *testing.T) {
+	want := []string{"a", "b"}
+
+	t.Run("json marshal emits warnings", func(t *testing.T) {
+		b, err := json.Marshal(InfoMessage{Warnings: want})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(b, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(fields["warnings"]); got != `["a","b"]` {
+			t.Errorf(`top-level "warnings" = %s, want ["a","b"]; document = %s`, got, b)
+		}
+
+		var back InfoMessage
+		if err := json.Unmarshal(b, &back); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(back.Warnings, want) {
+			t.Errorf("json round trip Warnings = %q, want %q", back.Warnings, want)
+		}
+	})
+
+	t.Run("json marshal omits empty warnings", func(t *testing.T) {
+		for _, in := range []InfoMessage{{}, {Warnings: []string{}}} {
+			b, err := json.Marshal(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(b, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := fields["warnings"]; ok {
+				t.Errorf(`top-level "warnings" present in %s, want omitted`, b)
+			}
+		}
+	})
+
+	t.Run("json decode without warnings key", func(t *testing.T) {
+		var info InfoMessage
+		if err := json.Unmarshal([]byte(`{"mode":"online","deploymentID":"x"}`), &info); err != nil {
+			t.Fatal(err)
+		}
+		if info.Warnings != nil {
+			t.Errorf("Warnings = %q, want nil", info.Warnings)
+		}
+	})
+
+	t.Run("msgp round trip", func(t *testing.T) {
+		in := InfoMessage{Warnings: want}
+		bts, err := in.MarshalMsg(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out InfoMessage
+		left, err := out.UnmarshalMsg(bts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(left) > 0 {
+			t.Errorf("%d bytes left over after UnmarshalMsg()", len(left))
+		}
+		if !slices.Equal(out.Warnings, want) {
+			t.Errorf("msgp round trip Warnings = %q, want %q", out.Warnings, want)
+		}
+	})
+
+	t.Run("msgp marshal omits empty warnings", func(t *testing.T) {
+		in := InfoMessage{}
+		bts, err := in.MarshalMsg(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(bts, []byte("warnings")) {
+			t.Errorf(`msgp payload %q contains "warnings", want omitted`, bts)
+		}
+	})
+
+	t.Run("msgp decode without warnings key clears warnings", func(t *testing.T) {
+		in := InfoMessage{}
+		bts, err := in.MarshalMsg(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := InfoMessage{Warnings: []string{"stale"}}
+		if _, err := out.UnmarshalMsg(bts); err != nil {
+			t.Fatal(err)
+		}
+		if out.Warnings != nil {
+			t.Errorf("Warnings = %q, want nil", out.Warnings)
+		}
+	})
 }
