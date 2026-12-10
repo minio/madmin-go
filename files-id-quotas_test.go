@@ -97,9 +97,9 @@ func TestSetFilesExportIDQuotaRequest(t *testing.T) {
 	}
 }
 
-// TestFilesIDQuotaWritesRepeatUnknown verifies that both quota writes are
-// repeated after an answer that leaves their outcome unknown: they set
-// absolute values, so a repeat cannot apply them twice.
+// TestFilesIDQuotaWritesRepeatUnknown verifies that the quota and project
+// writes are repeated after an answer that leaves their outcome unknown: they
+// set absolute values, so a repeat cannot apply them twice.
 func TestFilesIDQuotaWritesRepeatUnknown(t *testing.T) {
 	saved := MaxRetry
 	MaxRetry = 2
@@ -113,6 +113,10 @@ func TestFilesIDQuotaWritesRepeatUnknown(t *testing.T) {
 		},
 		"grace": func(c *AdminClient) error {
 			_, err := c.SetFilesExportQuotaGrace(context.Background(), "4", FilesQuotaGraceChange{BytesSecs: &one})
+			return err
+		},
+		"project": func(c *AdminClient) error {
+			_, err := c.SetFilesExportProject(context.Background(), "4", "/teamA", 7)
 			return err
 		},
 	}
@@ -214,5 +218,63 @@ func TestFilesIDQuotasEncodesEmptyQuotas(t *testing.T) {
 	}
 	if q, ok := back["quotas"].([]any); !ok || len(q) != 0 {
 		t.Errorf("encoded %s", b)
+	}
+}
+
+// TestFilesProjectsEncodesEmptyProjects verifies a reply with no projects
+// lists [].
+func TestFilesProjectsEncodesEmptyProjects(t *testing.T) {
+	b, err := json.Marshal(FilesProjects{ExportID: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back map[string]any
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := back["projects"].([]any); !ok || len(p) != 0 {
+		t.Errorf("encoded %s", b)
+	}
+}
+
+// TestFilesExportProjectsRequests verifies the paths and body of the project
+// calls, and that a bad path is refused before sending.
+func TestFilesExportProjectsRequests(t *testing.T) {
+	server, seen := newFilesJSONServer(t, http.StatusOK, `{"name":"carol","exportID":4,
+	  "projects":[{"path":"/teamA","project":7,"state":"running","inodes":256}]}`)
+	client := newFilesExportsTestClient(t, server.URL)
+	ctx := context.Background()
+
+	got, err := client.SetFilesExportProject(ctx, "carol", "/teamA", 7)
+	if err != nil {
+		t.Fatalf("SetFilesExportProject: %v", err)
+	}
+	req := (*seen)[0]
+	if req.method != http.MethodPut || req.rawPath != "/minio/admin/files/v1/exports/carol/projects" ||
+		string(req.body) != `{"path":"/teamA","project":7}` {
+		t.Errorf("sent %s %s %s", req.method, req.rawPath, req.body)
+	}
+	if len(got.Projects) != 1 || got.Projects[0].State != FilesProjectRunning || got.Projects[0].Inodes != 256 {
+		t.Errorf("decoded %+v", got)
+	}
+	if _, err := client.SetFilesExportProject(ctx, "carol", "/a", 0); err != nil {
+		t.Fatalf("project 0: %v", err)
+	}
+	if body := string((*seen)[1].body); body != `{"path":"/a","project":0}` {
+		t.Errorf("project 0 sent %s", body)
+	}
+	if _, err := client.FilesExportProjects(ctx, "4"); err != nil {
+		t.Fatalf("FilesExportProjects: %v", err)
+	}
+	if req := (*seen)[2]; req.method != http.MethodGet || req.rawPath != "/minio/admin/files/v1/exports/4/projects" {
+		t.Errorf("sent %s %s", req.method, req.rawPath)
+	}
+	for _, bad := range []string{"teamA", "/a/../b", "/./a"} {
+		if _, err := client.SetFilesExportProject(ctx, "carol", bad, 7); err == nil {
+			t.Errorf("path %q was sent", bad)
+		}
+	}
+	if len(*seen) != 3 {
+		t.Errorf("%d requests sent", len(*seen))
 	}
 }
