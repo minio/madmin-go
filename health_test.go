@@ -395,6 +395,7 @@ func TestTablesHealthInfoJSON(t *testing.T) {
 			ThrottleFactor:       2,
 			ThrottleMaxSleepSecs: 1,
 		},
+		Sizes: &TablesSizeTotals{DataBytes: 1000, DeleteBytes: 100, DeleteFiles: 10, MetadataBytes: 50, MeasuredTables: 2, UnmeasuredTables: 1},
 	}}}
 	buf, err := json.Marshal(want)
 	if err != nil {
@@ -424,7 +425,9 @@ func TestTablesHealthInfoJSON(t *testing.T) {
 			"record_expiration":{"cycles":3,"last_cycle_secs":1.5,
 				"overdue":{"tables":1,"oldest_secs":600,"buckets":{"3600":1,"+Inf":1}}}},
 		"config":{"jobs":{"compaction":{"enabled":true,"interval_secs":3600},"snapshot_expiration":{"enabled":false}},
-			"poll_interval_secs":300,"throttle_factor":2,"throttle_max_sleep_secs":1}}`
+			"poll_interval_secs":300,"throttle_factor":2,"throttle_max_sleep_secs":1},
+		"sizes":{"data_bytes":1000,"delete_bytes":100,"delete_files":10,"metadata_bytes":50,
+			"measured_tables":2,"unmeasured_tables":1}}`
 	var emitted map[string]any
 	if err := json.Unmarshal(buf, &emitted); err != nil {
 		t.Fatal(err)

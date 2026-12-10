@@ -1553,6 +1553,25 @@ type TablesHealthInfo struct {
 	Jobs map[string]TablesMaintenanceJobHealth `json:"jobs,omitempty"`
 
 	Config *TablesMaintenanceConfig `json:"config,omitempty"`
+
+	Sizes *TablesSizeTotals `json:"sizes,omitempty"`
+}
+
+// TablesSizeTotals sums the live file sizes of the measured tables, read from
+// each table's current snapshot manifests. It is an AIStor extension.
+type TablesSizeTotals struct {
+	DataBytes   uint64 `json:"data_bytes,omitempty"`
+	DeleteBytes uint64 `json:"delete_bytes,omitempty"`
+	// DeleteFiles counts distinct delete file paths.
+	DeleteFiles uint64 `json:"delete_files,omitempty"`
+	// MetadataBytes covers metadata files, manifest lists, manifests and
+	// statistics files.
+	MetadataBytes uint64 `json:"metadata_bytes,omitempty"`
+
+	// MeasuredTables plus UnmeasuredTables covers all tables outside the
+	// system warehouse.
+	MeasuredTables   int64 `json:"measured_tables,omitempty"`
+	UnmeasuredTables int64 `json:"unmeasured_tables,omitempty"`
 }
 
 // TablesMaintenanceJobHealth summarizes one maintenance type's cycles, as its
