@@ -1353,9 +1353,10 @@ type filesWriteRequest struct {
 	out any
 
 	// repeatUnknown says whether the write is safe to repeat after an attempt
-	// that may have taken effect. Every per-export write is: it names the
-	// generation it was decided on, and the server answers a repeat of a
-	// change it already applied rather than applying it twice. An add is not.
+	// that may have taken effect. A write that names the generation it was
+	// decided on is: the server answers a repeat of a change it already
+	// applied rather than applying it twice. So is a write that sets absolute
+	// values, which a repeat leaves as they are. An add is not.
 	repeatUnknown bool
 
 	// reconcile, when not nil, learns whether the write took effect once an
