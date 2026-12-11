@@ -66,6 +66,9 @@ const (
 	// AlertTypeSystemPolicyConflict represents alerts for a stored policy
 	// that holds a System policy's name, which keeps the System policy from loading
 	AlertTypeSystemPolicyConflict AlertType = "system-policy-conflict"
+	// AlertTypeSTSLongLivedCredentials signals that STS credentials valid for
+	// more than 12 hours were issued while the maximum STS duration is left at its default
+	AlertTypeSTSLongLivedCredentials AlertType = "sts-long-lived-credentials"
 )
 
 // Alert represents a single alert event in the system.
