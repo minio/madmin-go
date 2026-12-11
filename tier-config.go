@@ -140,6 +140,9 @@ func (cfg *TierConfig) Clone() TierConfig {
 	case Azure:
 		az = *cfg.Azure
 		az.AccountKey = "REDACTED"
+		if az.SPAuth.ClientSecret != "" {
+			az.SPAuth.ClientSecret = "REDACTED"
+		}
 	case GCS:
 		gcs = *cfg.GCS
 		gcs.Creds = "REDACTED"
