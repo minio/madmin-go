@@ -244,3 +244,75 @@ func TestFilesNFSClientNeedsAttention(t *testing.T) {
 		}
 	}
 }
+
+// TestCompactFilesExportRequest verifies the path CompactFilesExport sends, a
+// name or an id escaped as one segment, and that it decodes each node's answer.
+func TestCompactFilesExportRequest(t *testing.T) {
+	server, seen := newFilesJSONServer(t, http.StatusOK, `{"name": "carol", "exportID": 4, "waiting": 93, "nodes": {
+  "node1:9000": {"waiting": 37},
+  "node2:9000": {"waiting": 56},
+  "node3:9000": {"waiting": 0, "code": "NodeUnreachable", "detail": "connection refused"}}}`)
+	client := newFilesExportsTestClient(t, server.URL)
+
+	got, err := client.CompactFilesExport(context.Background(), "carol")
+	if err != nil {
+		t.Fatalf("CompactFilesExport: %v", err)
+	}
+	want := FilesCompactResult{Name: "carol", ExportID: 4, Waiting: 93, Nodes: map[string]FilesNodeCompact{
+		"node1:9000": {Waiting: 37},
+		"node2:9000": {Waiting: 56},
+		"node3:9000": {Code: FilesErrNodeUnreachable, Detail: "connection refused"},
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("CompactFilesExport decoded %+v, want %+v", got, want)
+	}
+	for _, export := range []string{"104", "a b"} {
+		if _, err := client.CompactFilesExport(context.Background(), export); err != nil {
+			t.Fatalf("CompactFilesExport %q: %v", export, err)
+		}
+	}
+	if len(*seen) != 3 {
+		t.Fatalf("CompactFilesExport sent %d requests, want 3", len(*seen))
+	}
+	for i, wantPath := range []string{
+		"/minio/admin/files/v1/exports/carol/compact",
+		"/minio/admin/files/v1/exports/104/compact",
+		"/minio/admin/files/v1/exports/a%20b/compact",
+	} {
+		req := (*seen)[i]
+		if req.method != http.MethodPost || req.rawPath != wantPath || len(req.query) != 0 {
+			t.Errorf("request %d sent %s %s?%v, want POST %s", i, req.method, req.rawPath, req.query, wantPath)
+		}
+	}
+}
+
+// TestCompactFilesExportRepeatsUnknown verifies that a compaction whose first
+// attempt timed out at a proxy is sent again.
+func TestCompactFilesExportRepeatsUnknown(t *testing.T) {
+	saved := MaxRetry
+	MaxRetry = 2
+	t.Cleanup(func() { MaxRetry = saved })
+
+	server, sent, _ := newFilesScriptedServer(t, filesScriptedReply{}, filesScriptedReply{http.StatusGatewayTimeout, `gateway timeout`},
+		filesScriptedReply{http.StatusOK, `{"name": "carol", "exportID": 4, "waiting": 7, "nodes": {"node1:9000": {"waiting": 7}}}`})
+	got, err := newFilesExportsTestClient(t, server.URL).CompactFilesExport(context.Background(), "carol")
+	if err != nil {
+		t.Fatalf("CompactFilesExport: %v, want success on the repeat", err)
+	}
+	if sent.Load() != 2 || got.Waiting != 7 {
+		t.Errorf("sent %d requests and answered %d waiting, want 2 and 7", sent.Load(), got.Waiting)
+	}
+}
+
+// TestCompactFilesExportRefusesAnEmptyExport verifies that a call naming no
+// export sends nothing.
+func TestCompactFilesExportRefusesAnEmptyExport(t *testing.T) {
+	server, seen := newFilesJSONServer(t, http.StatusOK, `{}`)
+	client := newFilesExportsTestClient(t, server.URL)
+	if _, err := client.CompactFilesExport(context.Background(), ""); err == nil {
+		t.Error("CompactFilesExport accepted an empty export")
+	}
+	if len(*seen) != 0 {
+		t.Errorf("a refused export sent %d requests", len(*seen))
+	}
+}
