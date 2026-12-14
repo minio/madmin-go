@@ -27,11 +27,11 @@ import (
 	"time"
 )
 
-// FilesAuthKind names one kind of AIStor Files gateway authentication
+// FilesAuthKind names one kind of AIStor Files authentication
 // material. The kind is always declared, never inferred from the bytes.
 type FilesAuthKind string
 
-// The kinds of material the gateway accepts.
+// The kinds of material AIStor Files accepts.
 const (
 	// FilesAuthKrb5Keytab is the Kerberos keytab. A merged fleet keytab holds
 	// the nfs/<fqdn> principal of every node.
@@ -70,7 +70,7 @@ type FilesAuthSetRequest struct {
 }
 
 // FilesAuthOutcome is what one node's last attempt to put the stored set in
-// force on its gateway ended in.
+// force on its node ended in.
 type FilesAuthOutcome string
 
 // The outcomes a node reports.
@@ -78,13 +78,13 @@ const (
 	// FilesAuthPending means the node holds a stored set it has not sent yet.
 	FilesAuthPending FilesAuthOutcome = "pending"
 
-	// FilesAuthApplied means the gateway serves every asset of the set.
+	// FilesAuthApplied means AIStor Files serves every asset of the set.
 	FilesAuthApplied FilesAuthOutcome = "applied"
 
 	// FilesAuthNothingStored means the cluster holds no material.
 	FilesAuthNothingStored FilesAuthOutcome = "nothing-stored"
 
-	// FilesAuthNoDaemon means no gateway daemon is reachable on the node. On a
+	// FilesAuthNoDaemon means no AIStor Files daemon is reachable on the node. On a
 	// node that serves no share this is the expected state.
 	FilesAuthNoDaemon FilesAuthOutcome = "no-daemon"
 
@@ -92,30 +92,30 @@ const (
 	// process. It is always a deployment fault.
 	FilesAuthRefused FilesAuthOutcome = "refused"
 
-	// FilesAuthUnsupported means the gateway is too old for this operation.
+	// FilesAuthUnsupported means AIStor Files is too old for this operation.
 	FilesAuthUnsupported FilesAuthOutcome = "unsupported"
 
-	// FilesAuthRejected means the gateway did not accept the material, or a
+	// FilesAuthRejected means AIStor Files did not accept the material, or a
 	// reload refused it. The material in force before is still in force.
 	FilesAuthRejected FilesAuthOutcome = "rejected"
 
-	// FilesAuthReloading means the gateway was running a reload and did not
+	// FilesAuthReloading means AIStor Files was running a reload and did not
 	// take the material. The node sends it again.
 	FilesAuthReloading FilesAuthOutcome = "reloading"
 
 	// FilesAuthRestartRequired means the material would turn TLS on or off,
-	// which only a gateway restart does.
+	// which only an AIStor Files restart does.
 	FilesAuthRestartRequired FilesAuthOutcome = "restart-required"
 
-	// FilesAuthSubsystemOff means the gateway subsystem that reads the
+	// FilesAuthSubsystemOff means the AIStor Files subsystem that reads the
 	// material is not enabled. The material waits in its slots.
 	FilesAuthSubsystemOff FilesAuthOutcome = "off"
 
-	// FilesAuthNotReached means the gateway's reload stopped before it reached
+	// FilesAuthNotReached means AIStor Files' reload stopped before it reached
 	// the subsystem that reads the material. The material waits in its slots.
 	FilesAuthNotReached FilesAuthOutcome = "not-reached"
 
-	// FilesAuthUnconfirmed means the gateway took the material but does not
+	// FilesAuthUnconfirmed means AIStor Files took the material but does not
 	// report what is in force.
 	FilesAuthUnconfirmed FilesAuthOutcome = "unconfirmed"
 
@@ -128,29 +128,29 @@ const (
 type FilesAuthAsset struct {
 	Kind FilesAuthKind `json:"kind"`
 
-	// SHA256 is the lowercase hex SHA-256 of the material. For a gateway slot
+	// SHA256 is the lowercase hex SHA-256 of the material. For an AIStor Files slot
 	// it describes what the slot holds, and it is empty for an empty slot.
 	SHA256 string `json:"sha256"`
 
-	// InForceSHA256 is the digest of the material the gateway serves. It is
-	// set only for a gateway slot.
+	// InForceSHA256 is the digest of the material AIStor Files serves. It is
+	// set only for an AIStor Files slot.
 	InForceSHA256 string `json:"inForceSha256,omitempty"`
 
 	// Bytes is the length of the material, for an asset of the stored set.
 	Bytes int64 `json:"bytes,omitempty"`
 
-	// Path is where the gateway reads the material, for a gateway slot.
+	// Path is where AIStor Files reads the material, for an AIStor Files slot.
 	Path string `json:"path,omitempty"`
 
 	// Updated is when the asset last changed in the stored set.
 	Updated time.Time `json:"updated,omitzero"`
 }
 
-// FilesAuthSubsystemOutcome is a gateway subsystem's outcome for one reload, in
-// the gateway's own words (miniohq/files docs/ADMIN-SOCKET.md). A node reports
+// FilesAuthSubsystemOutcome is an AIStor Files subsystem's outcome for one reload, in
+// AIStor Files' own words (miniohq/files docs/ADMIN-SOCKET.md). A node reports
 // its own FilesAuthOutcome beside it, and the two vocabularies differ:
 //
-//   - FilesAuthSubsystemRefused (the gateway refused the material) is reported
+//   - FilesAuthSubsystemRefused (AIStor Files refused the material) is reported
 //     at node level as FilesAuthRejected. FilesAuthRefused at node level means
 //     the admin socket would not admit the server process.
 //   - FilesAuthSubsystemRestartRequired is FilesAuthRestartRequired.
@@ -158,7 +158,7 @@ type FilesAuthAsset struct {
 //   - FilesAuthSubsystemNotReached is FilesAuthNotReached.
 type FilesAuthSubsystemOutcome string
 
-// The outcomes a gateway subsystem reports.
+// The outcomes an AIStor Files subsystem reports.
 const (
 	// FilesAuthSubsystemApplied means the subsystem serves the material.
 	FilesAuthSubsystemApplied FilesAuthSubsystemOutcome = "applied"
@@ -168,7 +168,7 @@ const (
 	FilesAuthSubsystemRefused FilesAuthSubsystemOutcome = "refused"
 
 	// FilesAuthSubsystemRestartRequired means the material would turn the
-	// subsystem on or off, which only a gateway restart does.
+	// subsystem on or off, which only an AIStor Files restart does.
 	FilesAuthSubsystemRestartRequired FilesAuthSubsystemOutcome = "restart_required"
 
 	// FilesAuthSubsystemNotEnabled means the subsystem is not enabled.
@@ -179,31 +179,31 @@ const (
 	FilesAuthSubsystemNotReached FilesAuthSubsystemOutcome = "not_reached"
 )
 
-// FilesAuthSubsystem is one gateway subsystem's outcome for the latest reload
+// FilesAuthSubsystem is one AIStor Files subsystem's outcome for the latest reload
 // that reached it.
 type FilesAuthSubsystem struct {
 	// Name is "tls" or "krb5".
 	Name string `json:"name"`
 
-	// Outcome is the gateway's own word for what the reload did.
+	// Outcome is AIStor Files' own word for what the reload did.
 	Outcome FilesAuthSubsystemOutcome `json:"outcome"`
 
 	// Detail says why, for any outcome other than "applied".
 	Detail string `json:"detail,omitempty"`
 
-	// Seq is the reload that reported the outcome. 0 is the gateway's startup.
+	// Seq is the reload that reported the outcome. 0 is AIStor Files' startup.
 	Seq uint64 `json:"seq"`
 }
 
-// FilesAuthGateway is what one gateway reports holding.
-type FilesAuthGateway struct {
-	// BootID is new each time the gateway starts.
+// FilesAuthInForce is what AIStor Files on one node reports holding.
+type FilesAuthInForce struct {
+	// BootID is new each time AIStor Files starts.
 	BootID string `json:"bootId"`
 
-	// Backing is "memfd" or "dir", and empty when the gateway has no store.
+	// Backing is "memfd" or "dir", and empty when AIStor Files has no store.
 	Backing string `json:"backing,omitempty"`
 
-	// ReloadResults reports whether the gateway reports what is in force.
+	// ReloadResults reports whether AIStor Files reports what is in force.
 	ReloadResults bool `json:"reloadResults"`
 
 	// ReloadSeq, ReloadRunning and ReloadResult describe the latest reload.
@@ -218,7 +218,7 @@ type FilesAuthGateway struct {
 	// digest in force.
 	Assets []FilesAuthAsset `json:"assets,omitempty"`
 
-	// At is when the gateway was read.
+	// At is when AIStor Files was read.
 	At time.Time `json:"at,omitzero"`
 }
 
@@ -242,12 +242,12 @@ type FilesAuthNodeStatus struct {
 	// At is when the outcome was recorded.
 	At time.Time `json:"at,omitzero"`
 
-	// Gateway is what the gateway reported when this call read it. It is nil
-	// when the gateway could not be read, and GatewayError then says why.
-	Gateway      *FilesAuthGateway `json:"gateway,omitempty"`
-	GatewayError string            `json:"gatewayError,omitempty"`
+	// InForce is what AIStor Files reported when this call read it. It is nil
+	// when AIStor Files could not be read, and InForceError then says why.
+	InForce      *FilesAuthInForce `json:"inForce,omitempty"`
+	InForceError string            `json:"inForceError,omitempty"`
 
-	// Converged reports whether the gateway serves every asset of the stored
+	// Converged reports whether AIStor Files serves every asset of the stored
 	// set.
 	Converged bool `json:"converged"`
 }
@@ -281,8 +281,8 @@ type FilesAuthResponse struct {
 	PeersNotQueried string `json:"peersNotQueried,omitempty"`
 }
 
-// SetFilesAuth stores AIStor Files gateway authentication material and puts it
-// in force on every node's gateway. A kind the call names replaces the stored
+// SetFilesAuth stores AIStor Files authentication material and puts it
+// in force on every node. A kind the call names replaces the stored
 // material of that kind, and every other stored kind stays.
 //
 // The body is encrypted with the caller's secret key. The server refuses the
@@ -337,8 +337,8 @@ func (adm *AdminClient) SetFilesAuth(ctx context.Context, assets []FilesAuthMate
 	return decodeFilesAuthResponse(resp)
 }
 
-// FilesAuthInfo describes the stored AIStor Files gateway authentication
-// material by digest, and reports what every node's gateway holds and serves.
+// FilesAuthInfo describes the stored AIStor Files authentication
+// material by digest, and reports what every node holds and serves.
 // It never returns material and changes nothing on any node.
 func (adm *AdminClient) FilesAuthInfo(ctx context.Context) (FilesAuthResponse, error) {
 	resp, err := adm.executeMethod(ctx,

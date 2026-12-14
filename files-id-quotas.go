@@ -111,10 +111,10 @@ type FilesQuotaGraceChange struct {
 // FilesExportIDQuotas returns every user, group and project quota of an
 // export. export is a name or a numeric export id, sent as given.
 //
-// AIStor answers FilesErrNotImplemented when the export's gateway predates
+// AIStor answers FilesErrNotImplemented when AIStor Files on the export's node predates
 // per-id quotas, or when the cluster's Files format level is below 9, for
-// which the gateway itself answers unavailable. The reply is AIStor's: it
-// names the export and uses these keys, not the gateway's own document.
+// which AIStor Files itself answers unavailable. The reply is AIStor's: it
+// names the export and uses these keys, not AIStor Files' own document.
 func (adm *AdminClient) FilesExportIDQuotas(ctx context.Context, export string) (FilesIDQuotas, error) {
 	relPath, err := filesExportPath(export, "/quotas")
 	if err != nil {
