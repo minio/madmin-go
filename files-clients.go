@@ -25,11 +25,11 @@ import (
 	"net/url"
 )
 
-// FilesNFSClient is one NFSv4 client of an export, as the gateway on its node
+// FilesNFSClient is one NFSv4 client of an export, as its node
 // reports it. FilesClientsResponse keys it by node and then by client id.
 type FilesNFSClient struct {
 	// Address is the address the client connected from. It is empty when the
-	// gateway could not tell.
+	// node could not tell.
 	Address string `json:"address"`
 
 	// Owner is the owner string the client identified itself with, which for a
@@ -52,7 +52,7 @@ type FilesNFSClient struct {
 	HoldsState bool `json:"holdsState"`
 
 	// OnExport reports that the client holds state on this export. A client
-	// that holds no state anywhere is listed with OnExport false: the gateway
+	// that holds no state anywhere is listed with OnExport false: AIStor Files
 	// cannot tell which export an idle client has mounted.
 	OnExport bool `json:"onExport"`
 
@@ -62,11 +62,11 @@ type FilesNFSClient struct {
 	Waiting uint32 `json:"waiting,omitempty"`
 
 	// LeaseLapsed reports that three quarters of the client's lease time passed
-	// with no renewal: it stopped talking, and its gateway expires it once the
+	// with no renewal: it stopped talking, and its node expires it once the
 	// lease runs out.
 	LeaseLapsed bool `json:"leaseLapsed,omitempty"`
 
-	// CallbackDown reports that the gateway cannot call the client back, so a
+	// CallbackDown reports that AIStor Files cannot call the client back, so a
 	// delegation or layout it holds cannot be recalled.
 	CallbackDown bool `json:"callbackDown,omitempty"`
 
@@ -84,7 +84,7 @@ type FilesNFSClient struct {
 	BlockedBy []FilesClientRef `json:"blockedBy,omitempty"`
 }
 
-// FilesClientRef names one NFS client: the node whose gateway holds it, its
+// FilesClientRef names one NFS client: the node that holds it, its
 // client id there, and its owner string.
 type FilesClientRef struct {
 	Node     string `json:"node"`
@@ -104,15 +104,15 @@ func (c FilesNFSClient) NeedsAttention() bool {
 	return c.Blocking > 0 || c.Waiting > 0 || c.LeaseLapsed || c.CallbackDown || c.RetriesPerMin >= FilesRetryStormPerMin
 }
 
-// FilesNodeNFSClients is what one node's gateway reported for an export.
+// FilesNodeNFSClients is what one node reported for an export.
 type FilesNodeNFSClients struct {
 	// NFSClients holds the NFSv4 clients the node serves, keyed by client id:
 	// 16 lowercase hex digits, which EvictFilesClient takes together with the
-	// node. A client id belongs to the node's gateway, and a client that
-	// mounts again after an eviction or a gateway restart gets a new one.
+	// node. A client id belongs to the node, and a client that
+	// mounts again after an eviction or an AIStor Files restart gets a new one.
 	NFSClients map[string]FilesNFSClient `json:"nfsClients,omitempty"`
 
-	// Truncated reports that the node's gateway serves more NFS clients than
+	// Truncated reports that the node serves more NFS clients than
 	// fit in one reply, so NFSClients holds only the ones it sent. There is no
 	// way to read the rest.
 	Truncated bool `json:"truncated,omitempty"`
@@ -140,7 +140,7 @@ func (r FilesClientsResponse) MarshalJSON() ([]byte, error) {
 	return json.Marshal(response(r))
 }
 
-// FilesExportClients returns the NFS clients of an export, as the gateway on
+// FilesExportClients returns the NFS clients of an export, as AIStor Files on
 // each node reports them. export is a name or a numeric export id, sent as
 // given. A client is listed when it holds state on the export, and when it
 // holds no state anywhere, since an idle client cannot be placed on one export.
@@ -167,7 +167,7 @@ type FilesEvictResult struct {
 	// Nodes holds what each node did, keyed by node: the node the call named,
 	// or with none named, each node a named client was found on, or with every
 	// client asked for, each node that had any or could not evict them. A
-	// client id belongs to one node's gateway, and two nodes can hand out the
+	// client id belongs to one node, and two nodes can hand out the
 	// same id, so outcomes are kept per node.
 	Nodes map[string]FilesNodeEvictResult `json:"nodes"`
 
@@ -213,7 +213,7 @@ func (r FilesNodeEvictResult) MarshalJSON() ([]byte, error) {
 
 // FilesEvictOutcome is what became of one client of an eviction.
 type FilesEvictOutcome struct {
-	// Evicting reports that the gateway started the eviction. It finishes
+	// Evicting reports that AIStor Files started the eviction. It finishes
 	// shortly after the reply: read FilesExportClients until the client id is
 	// gone to see it done. The id is gone only from a complete report of the
 	// node: while that node is Unreachable or Truncated, its absence says
@@ -221,9 +221,9 @@ type FilesEvictOutcome struct {
 	Evicting bool `json:"evicting,omitempty"`
 
 	// Code is why the eviction did not start: FilesErrClientNotFound when the
-	// gateway holds no client with that id, which is also the answer to a
+	// node holds no client with that id, which is also the answer to a
 	// repeat of an eviction that already ran, and FilesErrNodeBusy when the
-	// gateway stayed at as many running evictions as it allows for as long as
+	// node stayed at as many running evictions as it allows for as long as
 	// the call waited, so send that id again.
 	Code string `json:"code,omitempty"`
 
@@ -248,13 +248,13 @@ func ValidFilesClientID(id string) bool {
 
 // EvictFilesClient evicts NFS clients of an export: each of clientIDs, or
 // with none given, every client the export's list holds. With node set, it
-// evicts them from that node's gateway only. With node empty, the server finds
+// evicts them from that node only. With node empty, the server finds
 // the node of each named client in the export's list, and asks for a node only
 // when several list the same id; and evicting every client with node empty
 // evicts every client of the export on every node.
 //
-// A gateway releases every open, lock, delegation and layout a client holds,
-// on every export of its node, since a client id belongs to the node's gateway
+// A node releases every open, lock, delegation and layout a client holds,
+// on every export of its node, since a client id belongs to the node
 // rather than to one export. A client is not barred: one that is still running
 // connects again under a new client id, without what it held.
 //
