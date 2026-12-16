@@ -117,11 +117,31 @@ type TablesCleanupOptions struct {
 	// Prefixes are the prefixes to delete. When empty, the cleanup only lists
 	// the unreferenced prefixes.
 	Prefixes []string
-	// Prefix limits a listing to the locations at, above or below it.
+	// Prefix limits a listing to the locations at, above or below it. The
+	// server refuses it on a delete, which names its prefixes instead.
 	Prefix string
 	// MinAge skips a prefix written more recently. Zero uses the server
 	// default of 24 hours; the server refuses less than an hour.
 	MinAge time.Duration
+}
+
+// tablesCleanupBusyCode is the error a delete gets while another cleanup or a
+// table registration holds the warehouse.
+const tablesCleanupBusyCode = "XMinioTablesCleanupBusy"
+
+// retryTablesCleanup repeats a cleanup request as executeMethod does by
+// default, except when the warehouse is busy: the lock can be held for as long
+// as a delete takes, which outlasts the retries, so the caller decides.
+func retryTablesCleanup(res *http.Response, body []byte, err error) bool {
+	if err != nil {
+		return true
+	}
+	var e ErrorResponse
+	_ = json.Unmarshal(body, &e)
+	if e.Code == tablesCleanupBusyCode {
+		return false
+	}
+	return isAdminErrCodeRetryable(e.Code) || isHTTPStatusRetryable(res.StatusCode)
 }
 
 // TablesCleanup lists the prefixes of a warehouse bucket that no table,
@@ -129,7 +149,9 @@ type TablesCleanupOptions struct {
 // when opts names prefixes, deletes those of them the server still finds
 // unreferenced. A delete cannot be undone. Events stream as the server
 // produces them, ending with a summary; a failure after the first event
-// arrives as an error.
+// arrives as an error. Stopping the iteration closes the connection, which
+// stops a delete the server is running; the prefixes it had not finished
+// keep their tombstones, and naming them again finishes them.
 func (adm *AdminClient) TablesCleanup(ctx context.Context, warehouse string, opts TablesCleanupOptions) iter.Seq2[TablesCleanupEvent, error] {
 	return func(yield func(TablesCleanupEvent, error) bool) {
 		values := make(url.Values)
@@ -147,9 +169,9 @@ func (adm *AdminClient) TablesCleanup(ctx context.Context, warehouse string, opt
 			}
 		} else {
 			values.Set("dry-run", "true")
-			if opts.Prefix != "" {
-				values.Set("prefix", opts.Prefix)
-			}
+		}
+		if opts.Prefix != "" {
+			values.Set("prefix", opts.Prefix)
 		}
 		if opts.MinAge > 0 {
 			values.Set("min-age", opts.MinAge.String())
@@ -159,12 +181,15 @@ func (adm *AdminClient) TablesCleanup(ctx context.Context, warehouse string, opt
 			relPath:     adminAPIPrefix + "/tables/cleanup",
 			queryValues: values,
 			content:     body,
+			retry:       retryTablesCleanup,
 		})
 		if err != nil {
 			yield(TablesCleanupEvent{}, err)
 			return
 		}
-		defer closeResponse(resp)
+		// Close without draining: a caller that stops early must not wait for
+		// the rest of the cleanup. An error response is already in memory.
+		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			yield(TablesCleanupEvent{}, httpRespToErrorResponse(resp))
 			return
