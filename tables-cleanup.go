@@ -1,0 +1,191 @@
+//
+// Copyright (c) 2015-2026 MinIO, Inc.
+//
+// This file is part of MinIO Object Storage stack
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program. If not, see <http://www.gnu.org/licenses/>.
+//
+
+package madmin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"iter"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+// Classes of an unreferenced warehouse prefix, by the evidence that the
+// catalog left it.
+const (
+	TablesCleanupClassTombstoned = "tombstoned" // holds a .deleted tombstone
+	TablesCleanupClassCatalog    = "catalog"    // metadata this warehouse wrote, no tombstone
+	TablesCleanupClassGenerated  = "generated"  // a generated location without metadata
+	TablesCleanupClassForeign    = "foreign"    // Iceberg metadata no AIStor catalog wrote
+)
+
+// TablesCleanupCandidate is a warehouse prefix that nothing references.
+type TablesCleanupCandidate struct {
+	Prefix       string    `json:"prefix"`
+	Class        string    `json:"class"`
+	Reason       string    `json:"reason,omitempty"`
+	DeletedAt    string    `json:"deletedAt,omitempty"`
+	Namespace    string    `json:"namespace,omitempty"`
+	Name         string    `json:"name,omitempty"`
+	Objects      int64     `json:"objects"`
+	Size         int64     `json:"size"`
+	LastModified time.Time `json:"lastModified"`
+}
+
+// TablesCleanupSkipped is a prefix the cleanup left alone, and why.
+type TablesCleanupSkipped struct {
+	Prefix string `json:"prefix"`
+	Reason string `json:"reason"`
+}
+
+// TablesCleanupStopped is a registry entry whose metadata pointer is gone: a
+// removal that stopped after deleting the pointer. Sending the same DELETE
+// again finishes it.
+type TablesCleanupStopped struct {
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Prefix    string `json:"prefix"`
+}
+
+// TablesCleanupDeleted is a prefix a delete removed.
+type TablesCleanupDeleted struct {
+	Prefix        string `json:"prefix"`
+	Class         string `json:"class"`
+	Objects       int64  `json:"objects"`
+	Size          int64  `json:"size"`
+	TombstoneKept bool   `json:"tombstoneKept"`
+}
+
+// TablesCleanupProgress reports a long step of the cleanup.
+type TablesCleanupProgress struct {
+	Phase  string `json:"phase"`
+	Prefix string `json:"prefix,omitempty"`
+	Done   int64  `json:"done"`
+	Total  int64  `json:"total,omitempty"`
+}
+
+// TablesCleanupSummary is the last event of a cleanup.
+type TablesCleanupSummary struct {
+	Warehouse        string `json:"warehouse"`
+	DryRun           bool   `json:"dryRun"`
+	Candidates       int    `json:"candidates"`
+	CandidateObjects int64  `json:"candidateObjects"`
+	CandidateSize    int64  `json:"candidateSize"`
+	Skipped          int    `json:"skipped"`
+	Stopped          int    `json:"stopped"`
+	Deleted          int    `json:"deleted"`
+	DeletedObjects   int64  `json:"deletedObjects"`
+	DeletedSize      int64  `json:"deletedSize"`
+	Failed           int    `json:"failed"`
+}
+
+// TablesCleanupEvent is one event of a cleanup. Exactly one field is set.
+type TablesCleanupEvent struct {
+	Candidate *TablesCleanupCandidate `json:"candidate,omitempty"`
+	Skipped   *TablesCleanupSkipped   `json:"skipped,omitempty"`
+	Stopped   *TablesCleanupStopped   `json:"stopped,omitempty"`
+	Deleted   *TablesCleanupDeleted   `json:"deleted,omitempty"`
+	Failed    *TablesCleanupSkipped   `json:"failed,omitempty"`
+	Progress  *TablesCleanupProgress  `json:"progress,omitempty"`
+	Summary   *TablesCleanupSummary   `json:"summary,omitempty"`
+	Error     string                  `json:"error,omitempty"`
+}
+
+// TablesCleanupOptions selects what a cleanup does.
+type TablesCleanupOptions struct {
+	// Prefixes are the prefixes to delete. When empty, the cleanup only lists
+	// the unreferenced prefixes.
+	Prefixes []string
+	// Prefix limits a listing to the locations at, above or below it.
+	Prefix string
+	// MinAge skips a prefix written more recently. Zero uses the server
+	// default of 24 hours; the server refuses less than an hour.
+	MinAge time.Duration
+}
+
+// TablesCleanup lists the prefixes of a warehouse bucket that no table,
+// view, function, live table file or Delta Sharing share references, or,
+// when opts names prefixes, deletes those of them the server still finds
+// unreferenced. A delete cannot be undone. Events stream as the server
+// produces them, ending with a summary; a failure after the first event
+// arrives as an error.
+func (adm *AdminClient) TablesCleanup(ctx context.Context, warehouse string, opts TablesCleanupOptions) iter.Seq2[TablesCleanupEvent, error] {
+	return func(yield func(TablesCleanupEvent, error) bool) {
+		values := make(url.Values)
+		values.Set("warehouse", warehouse)
+		var body []byte
+		if len(opts.Prefixes) > 0 {
+			values.Set("confirm", "true")
+			var err error
+			body, err = json.Marshal(struct {
+				Prefixes []string `json:"prefixes"`
+			}{opts.Prefixes})
+			if err != nil {
+				yield(TablesCleanupEvent{}, err)
+				return
+			}
+		} else {
+			values.Set("dry-run", "true")
+			if opts.Prefix != "" {
+				values.Set("prefix", opts.Prefix)
+			}
+		}
+		if opts.MinAge > 0 {
+			values.Set("min-age", opts.MinAge.String())
+		}
+
+		resp, err := adm.executeMethod(ctx, http.MethodPost, requestData{
+			relPath:     adminAPIPrefix + "/tables/cleanup",
+			queryValues: values,
+			content:     body,
+		})
+		if err != nil {
+			yield(TablesCleanupEvent{}, err)
+			return
+		}
+		defer closeResponse(resp)
+		if resp.StatusCode != http.StatusOK {
+			yield(TablesCleanupEvent{}, httpRespToErrorResponse(resp))
+			return
+		}
+		dec := json.NewDecoder(resp.Body)
+		for {
+			var e TablesCleanupEvent
+			if err := dec.Decode(&e); err != nil {
+				if errors.Is(err, io.EOF) {
+					return
+				}
+				yield(TablesCleanupEvent{}, err)
+				return
+			}
+			if e.Error != "" {
+				yield(TablesCleanupEvent{}, errors.New(e.Error))
+				return
+			}
+			if !yield(e, nil) {
+				return
+			}
+		}
+	}
+}
