@@ -41,19 +41,19 @@ const (
 	FilesCellUnreported FilesCellState = "unreported"
 )
 
-// FilesCellHealth is one cell's health as the gateway that runs it reported.
+// FilesCellHealth is one cell's health as the node that runs it reported.
 type FilesCellHealth struct {
 	// TookOver reports that the cell's lease was still in place when the
-	// gateway took the cell, so its last owner did not give it up. A lost node
+	// node took the cell, so its last owner did not give it up. A lost node
 	// leaves one, and so does the same node's crashed run. A planned move does
 	// not.
 	TookOver bool `json:"tookOver"`
 
-	// ServingSince is when the gateway started to serve the cell.
+	// ServingSince is when AIStor Files started to serve the cell.
 	ServingSince *time.Time `json:"servingSince,omitempty"`
 
 	// Leasing, Held and Epoch are the cell's lease, as in FilesExportStatus.
-	// Fenced is whether the cell answers no call, as when its gateway lost the
+	// Fenced is whether the cell answers no call, as when its node lost the
 	// lease, handed the cell off, or has gone a lease TTL without renewing it.
 	Leasing bool   `json:"leasing"`
 	Held    bool   `json:"held"`
@@ -76,8 +76,8 @@ type FilesCellHealth struct {
 	Shipping bool `json:"shipping"`
 
 	// UnshippedSince is nil when Shipping is false, and when a ship pass since
-	// the gateway opened the cell has put every change on the tier. Otherwise
-	// it is no later than the oldest change not on the tier yet. The gateway
+	// AIStor Files opened the cell has put every change on the tier. Otherwise
+	// it is no later than the oldest change not on the tier yet. AIStor Files
 	// cannot date a change made before the open. When the op-log holds changes
 	// at the open, UnshippedSince is the time of the open until such a pass,
 	// even when those changes are already on the tier. Its age bounds what a
@@ -103,7 +103,7 @@ type FilesCellHealth struct {
 	// is nil when the cell waits on none.
 	SalvageSince *time.Time `json:"salvageSince,omitempty"`
 
-	// TS is when the gateway on Node began its report. Every cell that node
+	// TS is when Node began its report. Every cell that node
 	// runs carries the same TS.
 	TS time.Time `json:"ts"`
 }
@@ -132,7 +132,7 @@ type FilesCell struct {
 	// FilesCellServing.
 	Health *FilesCellHealth `json:"health,omitempty"`
 
-	// AlsoOn names other nodes whose gateway also reports the cell, such as
+	// AlsoOn names other nodes that also report the cell, such as
 	// an old owner that has not given it up yet.
 	AlsoOn []string `json:"alsoOn,omitempty"`
 }
@@ -164,7 +164,7 @@ func (r FilesCellsResponse) MarshalJSON() ([]byte, error) {
 }
 
 // FilesCells returns where each cell of an export runs and how healthy it is,
-// as the gateway on each node reports it. export is a name or a numeric export
+// as each node reports it. export is a name or a numeric export
 // id, sent as given. A node that cannot be read is named in
 // FilesCellsResponse.UnreachableNodes and does not fail the call.
 func (adm *AdminClient) FilesCells(ctx context.Context, export string) (FilesCellsResponse, error) {

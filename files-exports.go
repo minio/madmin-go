@@ -40,8 +40,8 @@ import (
 // repeating an id does not buy a longer list.
 const MaxFilesExportIDsPerQuery = 512
 
-// FilesNodeReach says what one node's AIStor Files gateway admin socket showed.
-// A node running no gateway is an ordinary state, while a socket that will not
+// FilesNodeReach says what one node's AIStor Files admin socket showed.
+// A node running no AIStor Files is an ordinary state, while a socket that will not
 // admit the server process is a deployment fault.
 type FilesNodeReach string
 
@@ -54,7 +54,7 @@ const (
 	// FilesNodeServing means the daemon answered.
 	FilesNodeServing FilesNodeReach = "serving"
 
-	// FilesNodeNoDaemon means no gateway daemon is reachable on the node: the
+	// FilesNodeNoDaemon means no AIStor Files daemon is reachable on the node: the
 	// socket is absent, disabled, or nothing is listening on it.
 	FilesNodeNoDaemon FilesNodeReach = "no-daemon"
 
@@ -69,7 +69,7 @@ const (
 )
 
 // FilesExportStatus is one export's lease and capacity document, as the
-// gateway daemon holding it reported.
+// AIStor Files daemon holding it reported.
 type FilesExportStatus struct {
 	// ExportID is the Ganesha Export_Id.
 	ExportID uint64 `json:"exportID"`
@@ -145,7 +145,7 @@ type FilesNodeStatus struct {
 	Detail string `json:"detail,omitempty"`
 
 	// SocketPath is the path that was dialed, for diagnosing a path mismatch
-	// between the gateway and the server.
+	// between AIStor Files and the server.
 	SocketPath string `json:"socketPath,omitempty"`
 
 	// Truncated says the read stopped before every export named was tried, so
@@ -156,12 +156,12 @@ type FilesNodeStatus struct {
 	// Exports carries one entry per export read, in the order asked.
 	Exports []FilesExportResult `json:"exports,omitempty"`
 
-	// Daemon lists the exports the node's gateway serves. It is set only when
+	// Daemon lists the exports the node serves. It is set only when
 	// the query named no export and the daemon answered.
 	Daemon *FilesDaemonExports `json:"daemon,omitempty"`
 }
 
-// FilesDaemonExports is the exports one node's gateway daemon serves.
+// FilesDaemonExports is the exports one node's AIStor Files daemon serves.
 type FilesDaemonExports struct {
 	// Exports is the Export_Id of every export the daemon serves, sorted. It is
 	// empty when the daemon serves none.
@@ -172,7 +172,7 @@ type FilesDaemonExports struct {
 	// to read the rest.
 	Truncated bool `json:"truncated,omitempty"`
 
-	// BootID changes each time the gateway daemon restarts.
+	// BootID changes each time the AIStor Files daemon restarts.
 	BootID string `json:"bootId"`
 
 	// TS is the time at which the list was taken. It is nil when the daemon sent
@@ -226,17 +226,17 @@ type FilesExportsQueryResponse struct {
 	PeersNotQueried string `json:"peersNotQueried,omitempty"`
 }
 
-// filesGatewayExportsPath is the route of both gateway reads. They read each
-// node's gateway directly, so they are served under /gateway. The /exports
+// filesNodeExportsPath is the route of both per-node reads. They read each
+// node directly, so they are served under /nodes. The /exports
 // routes belong to the export management API, which reads the segment after
 // /exports as an export name or id.
-var filesGatewayExportsPath = filesAPIPrefix + "/gateway/exports"
+var filesNodeExportsPath = filesAPIPrefix + "/nodes/exports"
 
-// FilesExportsQuery returns the status of the named AIStor Files gateway
+// FilesExportsQuery returns the status of the named AIStor Files
 // exports on every node the cluster can reach, labeled by node.
 //
 // At least one export id is required, so a caller whose filter matched nothing
-// gets an error rather than the listing FilesGatewayExports returns. Naming more
+// gets an error rather than the listing FilesNodeExports returns. Naming more
 // than MaxFilesExportIDsPerQuery ids also returns an error before the request is
 // sent.
 //
@@ -259,24 +259,24 @@ func (adm *AdminClient) FilesExportsQuery(ctx context.Context, exportIDs []uint6
 	values.Set("exportID", strings.Join(fields, ","))
 
 	var info FilesExportsQueryResponse
-	if err := adm.filesJSON(ctx, requestData{relPath: filesGatewayExportsPath, queryValues: values}, &info); err != nil {
+	if err := adm.filesJSON(ctx, requestData{relPath: filesNodeExportsPath, queryValues: values}, &info); err != nil {
 		return FilesExportsQueryResponse{}, err
 	}
 	return info, nil
 }
 
-// FilesGatewayExports returns what the AIStor Files gateway on every node the
+// FilesNodeExports returns what AIStor Files on every node the
 // cluster can reach serves, labeled by node, in FilesNodeStatus.Daemon. A node
-// whose gateway predates the listing reports FilesNodeUnknown and no Daemon.
+// whose AIStor Files predates the listing reports FilesNodeUnknown and no Daemon.
 //
 // A node the cluster cannot reach is reported in
 // FilesExportsQueryResponse.UnreachableNodes and does not fail the call.
 //
 // A server that predates the exportID parameter refuses both this call and
 // FilesExportsQuery with an ErrorResponse carrying FilesErrInvalidRequest.
-func (adm *AdminClient) FilesGatewayExports(ctx context.Context) (FilesExportsQueryResponse, error) {
+func (adm *AdminClient) FilesNodeExports(ctx context.Context) (FilesExportsQueryResponse, error) {
 	var info FilesExportsQueryResponse
-	if err := adm.filesJSON(ctx, requestData{relPath: filesGatewayExportsPath}, &info); err != nil {
+	if err := adm.filesJSON(ctx, requestData{relPath: filesNodeExportsPath}, &info); err != nil {
 		return FilesExportsQueryResponse{}, err
 	}
 	return info, nil
@@ -338,7 +338,7 @@ const (
 	// HTTP 422.
 	FilesErrNodeRefused = "NodeRefused"
 
-	// FilesErrClientNotFound means the gateway on the node named holds no NFS
+	// FilesErrClientNotFound means the node named holds no NFS
 	// client with that id: it never connected, it expired, or it was already
 	// evicted. HTTP 404.
 	FilesErrClientNotFound = "ClientNotFound"
@@ -379,7 +379,7 @@ const (
 
 // FilesExportPhase is where an export's desired state, held by AIStor, meets
 // what its assigned node reports. It is the status field of an export, and is
-// unrelated to FilesExportStatus, the lease document a gateway reports.
+// unrelated to FilesExportStatus, the lease document a node reports.
 type FilesExportPhase string
 
 // The phases an export can be in.

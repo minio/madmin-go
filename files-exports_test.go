@@ -101,7 +101,7 @@ func TestFilesExportsQueryRequest(t *testing.T) {
 	if method != http.MethodGet {
 		t.Errorf("method = %s, want GET", method)
 	}
-	if wantPath := "/minio/admin/files/v1/gateway/exports"; path != wantPath {
+	if wantPath := "/minio/admin/files/v1/nodes/exports"; path != wantPath {
 		t.Errorf("path = %s, want %s", path, wantPath)
 	}
 	if ids := query.Get("exportID"); ids != "9,4" {
@@ -179,10 +179,10 @@ func TestFilesExportsQueryRejectsIDCountsLocally(t *testing.T) {
 	}
 }
 
-// TestFilesGatewayExportsRequest verifies that the listing sends no query at
+// TestFilesNodeExportsRequest verifies that the listing sends no query at
 // all, and that each node's listing decodes. A node with no daemon carries no
 // listing, and a listing without a time carries no TS.
-func TestFilesGatewayExportsRequest(t *testing.T) {
+func TestFilesNodeExportsRequest(t *testing.T) {
 	const reply = `{
 		"results": [
 			{
@@ -200,16 +200,16 @@ func TestFilesGatewayExportsRequest(t *testing.T) {
 
 	server, seen := newFilesJSONServer(t, http.StatusOK, reply)
 
-	got, err := newFilesExportsTestClient(t, server.URL).FilesGatewayExports(context.Background())
+	got, err := newFilesExportsTestClient(t, server.URL).FilesNodeExports(context.Background())
 	if err != nil {
-		t.Fatalf("FilesGatewayExports: %v", err)
+		t.Fatalf("FilesNodeExports: %v", err)
 	}
 
 	if len(*seen) != 1 {
 		t.Fatalf("the server saw %d requests, want 1", len(*seen))
 	}
-	if req := (*seen)[0]; req.method != http.MethodGet || req.path != "/minio/admin/files/v1/gateway/exports" || len(req.query) != 0 {
-		t.Errorf("request = %s %s %v, want GET on the gateway exports path with no query", req.method, req.path, req.query)
+	if req := (*seen)[0]; req.method != http.MethodGet || req.path != "/minio/admin/files/v1/nodes/exports" || len(req.query) != 0 {
+		t.Errorf("request = %s %s %v, want GET on the node exports path with no query", req.method, req.path, req.query)
 	}
 
 	if len(got.Results) != 4 {
@@ -223,7 +223,7 @@ func TestFilesGatewayExportsRequest(t *testing.T) {
 	if got.Results[1].Daemon != nil {
 		t.Errorf("a node with no daemon carried a listing: %+v", got.Results[1].Daemon)
 	}
-	// A gateway serving nothing still answered, which is what separates it from
+	// A node serving nothing still answered, which is what separates it from
 	// a node with no daemon.
 	if empty := got.Results[2].Daemon; empty == nil || len(empty.Exports) != 0 || empty.TS != nil {
 		t.Errorf("empty listing = %+v, want a listing with no exports and no time", empty)
@@ -439,7 +439,7 @@ func TestListFilesExportsRequest(t *testing.T) {
      "status": "removing", "applied": false, "quotaBytes": 0}
   ],
   "unreachableNodes": [
-    {"node": "node02.example.com", "detail": "filesgw: no gateway daemon on this node"}
+    {"node": "node02.example.com", "detail": "files: no AIStor Files daemon on this node"}
   ]
 }`)
 	client := newFilesExportsTestClient(t, server.URL)
@@ -655,7 +655,7 @@ func TestFilesReadErrorCode(t *testing.T) {
 			_, err := client.FilesExportsQuery(context.Background(), []uint64{4})
 			return err
 		},
-		"gateway listing": func() error { _, err := client.FilesGatewayExports(context.Background()); return err },
+		"node listing": func() error { _, err := client.FilesNodeExports(context.Background()); return err },
 	} {
 		err := call()
 		var errResp ErrorResponse
@@ -1721,7 +1721,7 @@ func TestRemoveFilesExportAlreadyRemoved(t *testing.T) {
 	}{
 		{"dropped", []filesScriptedReply{filesDropped, filesNotFound}, "", 2},
 		{"bad_gateway", []filesScriptedReply{{http.StatusBadGateway, `bad gateway`}, filesNotFound}, "", 2},
-		// A gateway gave up waiting, and the remove may have landed.
+		// A node gave up waiting, and the remove may have landed.
 		{"gateway_timeout", []filesScriptedReply{{http.StatusGatewayTimeout, `gateway timeout`}, filesNotFound}, "", 2},
 		{"dropped_then_slow_down", []filesScriptedReply{filesDropped, slowDown, filesNotFound}, "", 3},
 		// The remove is recorded, and completes when the node answers, so it

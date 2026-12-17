@@ -50,7 +50,7 @@ func TestSetFilesAuthRequest(t *testing.T) {
 		Results: []FilesAuthNodeStatus{{
 			Node:    "10.0.0.1:9000",
 			Outcome: FilesAuthApplied,
-			Gateway: &FilesAuthGateway{
+			InForce: &FilesAuthInForce{
 				BootID:     "b1",
 				Subsystems: []FilesAuthSubsystem{{Name: "krb5", Outcome: "applied", Seq: 2}},
 				Assets:     []FilesAuthAsset{{Kind: FilesAuthKrb5Keytab, SHA256: "k1", InForceSHA256: "k1"}},
@@ -102,8 +102,8 @@ func TestSetFilesAuthRequest(t *testing.T) {
 	if !reflect.DeepEqual(got.Assets, sent) {
 		t.Errorf("the server received %+v", got.Assets)
 	}
-	if len(reply.Results) != 1 || !reply.Results[0].Converged || reply.Results[0].Gateway == nil ||
-		reply.Results[0].Gateway.Assets[0].InForceSHA256 != "k1" || reply.Total != 2 {
+	if len(reply.Results) != 1 || !reply.Results[0].Converged || reply.Results[0].InForce == nil ||
+		reply.Results[0].InForce.Assets[0].InForceSHA256 != "k1" || reply.Total != 2 {
 		t.Errorf("reply = %+v", reply)
 	}
 }
@@ -217,7 +217,7 @@ func TestFilesAuthInfoDecodesReply(t *testing.T) {
 		Results: []FilesAuthNodeStatus{{
 			Node:    "node1:9000",
 			Outcome: FilesAuthApplied,
-			Gateway: &FilesAuthGateway{
+			InForce: &FilesAuthInForce{
 				BootID:     "boot",
 				Subsystems: []FilesAuthSubsystem{{Name: "krb5", Outcome: FilesAuthSubsystemApplied, Seq: 3}},
 			},
