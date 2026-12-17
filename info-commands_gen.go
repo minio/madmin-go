@@ -9115,7 +9115,7 @@ func (z *InfoMessage) DecodeMsg(dc *msgp.Reader) (err error) {
 		err = msgp.WrapError(err)
 		return
 	}
-	var zb0001Mask uint16 /* 14 bits */
+	var zb0001Mask uint16 /* 15 bits */
 	_ = zb0001Mask
 	for zb0001 > 0 {
 		zb0001--
@@ -9447,6 +9447,26 @@ func (z *InfoMessage) DecodeMsg(dc *msgp.Reader) (err error) {
 				}
 			}
 			zb0001Mask |= 0x2000
+		case "warnings":
+			var zb0010 uint32
+			zb0010, err = dc.ReadArrayHeader()
+			if err != nil {
+				err = msgp.WrapError(err, "Warnings")
+				return
+			}
+			if cap(z.Warnings) >= int(zb0010) {
+				z.Warnings = (z.Warnings)[:zb0010]
+			} else {
+				z.Warnings = make([]string, zb0010)
+			}
+			for za0004 := range z.Warnings {
+				z.Warnings[za0004], err = dc.ReadString()
+				if err != nil {
+					err = msgp.WrapError(err, "Warnings", za0004)
+					return
+				}
+			}
+			zb0001Mask |= 0x4000
 		default:
 			err = dc.Skip()
 			if err != nil {
@@ -9456,7 +9476,7 @@ func (z *InfoMessage) DecodeMsg(dc *msgp.Reader) (err error) {
 		}
 	}
 	// Clear omitted fields.
-	if zb0001Mask != 0x3fff {
+	if zb0001Mask != 0x7fff {
 		if (zb0001Mask & 0x1) == 0 {
 			z.Mode = ""
 		}
@@ -9499,6 +9519,9 @@ func (z *InfoMessage) DecodeMsg(dc *msgp.Reader) (err error) {
 		if (zb0001Mask & 0x2000) == 0 {
 			z.Servers = nil
 		}
+		if (zb0001Mask & 0x4000) == 0 {
+			z.Warnings = nil
+		}
 	}
 	return
 }
@@ -9506,8 +9529,8 @@ func (z *InfoMessage) DecodeMsg(dc *msgp.Reader) (err error) {
 // EncodeMsg implements msgp.Encodable
 func (z *InfoMessage) EncodeMsg(en *msgp.Writer) (err error) {
 	// check for omitted fields
-	zb0001Len := uint32(14)
-	var zb0001Mask uint16 /* 14 bits */
+	zb0001Len := uint32(15)
+	var zb0001Mask uint16 /* 15 bits */
 	_ = zb0001Mask
 	if z.Mode == "" {
 		zb0001Len--
@@ -9556,6 +9579,10 @@ func (z *InfoMessage) EncodeMsg(en *msgp.Writer) (err error) {
 	if z.Servers == nil {
 		zb0001Len--
 		zb0001Mask |= 0x2000
+	}
+	if z.Warnings == nil {
+		zb0001Len--
+		zb0001Mask |= 0x4000
 	}
 	// variable map header, size zb0001Len
 	err = en.Append(0x80 | uint8(zb0001Len))
@@ -9920,6 +9947,25 @@ func (z *InfoMessage) EncodeMsg(en *msgp.Writer) (err error) {
 				}
 			}
 		}
+		if (zb0001Mask & 0x4000) == 0 { // if not omitted
+			// write "warnings"
+			err = en.Append(0xa8, 0x77, 0x61, 0x72, 0x6e, 0x69, 0x6e, 0x67, 0x73)
+			if err != nil {
+				return
+			}
+			err = en.WriteArrayHeader(uint32(len(z.Warnings)))
+			if err != nil {
+				err = msgp.WrapError(err, "Warnings")
+				return
+			}
+			for za0004 := range z.Warnings {
+				err = en.WriteString(z.Warnings[za0004])
+				if err != nil {
+					err = msgp.WrapError(err, "Warnings", za0004)
+					return
+				}
+			}
+		}
 	}
 	return
 }
@@ -9928,8 +9974,8 @@ func (z *InfoMessage) EncodeMsg(en *msgp.Writer) (err error) {
 func (z *InfoMessage) MarshalMsg(b []byte) (o []byte, err error) {
 	o = msgp.Require(b, z.Msgsize())
 	// check for omitted fields
-	zb0001Len := uint32(14)
-	var zb0001Mask uint16 /* 14 bits */
+	zb0001Len := uint32(15)
+	var zb0001Mask uint16 /* 15 bits */
 	_ = zb0001Mask
 	if z.Mode == "" {
 		zb0001Len--
@@ -9978,6 +10024,10 @@ func (z *InfoMessage) MarshalMsg(b []byte) (o []byte, err error) {
 	if z.Servers == nil {
 		zb0001Len--
 		zb0001Mask |= 0x2000
+	}
+	if z.Warnings == nil {
+		zb0001Len--
+		zb0001Mask |= 0x4000
 	}
 	// variable map header, size zb0001Len
 	o = append(o, 0x80|uint8(zb0001Len))
@@ -10176,6 +10226,14 @@ func (z *InfoMessage) MarshalMsg(b []byte) (o []byte, err error) {
 				}
 			}
 		}
+		if (zb0001Mask & 0x4000) == 0 { // if not omitted
+			// string "warnings"
+			o = append(o, 0xa8, 0x77, 0x61, 0x72, 0x6e, 0x69, 0x6e, 0x67, 0x73)
+			o = msgp.AppendArrayHeader(o, uint32(len(z.Warnings)))
+			for za0004 := range z.Warnings {
+				o = msgp.AppendString(o, z.Warnings[za0004])
+			}
+		}
 	}
 	return
 }
@@ -10190,7 +10248,7 @@ func (z *InfoMessage) UnmarshalMsg(bts []byte) (o []byte, err error) {
 		err = msgp.WrapError(err)
 		return
 	}
-	var zb0001Mask uint16 /* 14 bits */
+	var zb0001Mask uint16 /* 15 bits */
 	_ = zb0001Mask
 	for zb0001 > 0 {
 		zb0001--
@@ -10522,6 +10580,26 @@ func (z *InfoMessage) UnmarshalMsg(bts []byte) (o []byte, err error) {
 				}
 			}
 			zb0001Mask |= 0x2000
+		case "warnings":
+			var zb0010 uint32
+			zb0010, bts, err = msgp.ReadArrayHeaderBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "Warnings")
+				return
+			}
+			if cap(z.Warnings) >= int(zb0010) {
+				z.Warnings = (z.Warnings)[:zb0010]
+			} else {
+				z.Warnings = make([]string, zb0010)
+			}
+			for za0004 := range z.Warnings {
+				z.Warnings[za0004], bts, err = msgp.ReadStringBytes(bts)
+				if err != nil {
+					err = msgp.WrapError(err, "Warnings", za0004)
+					return
+				}
+			}
+			zb0001Mask |= 0x4000
 		default:
 			bts, err = msgp.Skip(bts)
 			if err != nil {
@@ -10531,7 +10609,7 @@ func (z *InfoMessage) UnmarshalMsg(bts []byte) (o []byte, err error) {
 		}
 	}
 	// Clear omitted fields.
-	if zb0001Mask != 0x3fff {
+	if zb0001Mask != 0x7fff {
 		if (zb0001Mask & 0x1) == 0 {
 			z.Mode = ""
 		}
@@ -10574,6 +10652,9 @@ func (z *InfoMessage) UnmarshalMsg(bts []byte) (o []byte, err error) {
 		if (zb0001Mask & 0x2000) == 0 {
 			z.Servers = nil
 		}
+		if (zb0001Mask & 0x4000) == 0 {
+			z.Warnings = nil
+		}
 	}
 	o = bts
 	return
@@ -10592,6 +10673,10 @@ func (z *InfoMessage) Msgsize() (s int) {
 	s += 13 + msgp.StringPrefixSize + len(z.DeploymentID) + 17 + msgp.StringPrefixSize + len(z.ObjectNamingMode) + 8 + 1 + 6 + msgp.Uint64Size + 6 + msgp.StringPrefixSize + len(z.Buckets.Error) + 8 + 1 + 6 + msgp.Uint64Size + 6 + msgp.StringPrefixSize + len(z.Objects.Error) + 9 + 1 + 6 + msgp.Uint64Size + 6 + msgp.StringPrefixSize + len(z.Versions.Error) + 14 + 1 + 6 + msgp.Uint64Size + 6 + msgp.StringPrefixSize + len(z.DeleteMarkers.Error) + 6 + 1 + 5 + msgp.Uint64Size + 6 + msgp.StringPrefixSize + len(z.Usage.Error) + 9 + z.Services.Msgsize() + 8 + z.Backend.Msgsize() + 8 + msgp.ArrayHeaderSize
 	for za0003 := range z.Servers {
 		s += z.Servers[za0003].Msgsize()
+	}
+	s += 9 + msgp.ArrayHeaderSize
+	for za0004 := range z.Warnings {
+		s += msgp.StringPrefixSize + len(z.Warnings[za0004])
 	}
 	return
 }
