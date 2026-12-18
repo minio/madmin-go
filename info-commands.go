@@ -306,6 +306,9 @@ type InfoMessage struct {
 	Servers          []ServerProperties `json:"servers,omitempty"`
 
 	Pools map[int]map[int]ErasureSetInfo `json:"pools,omitempty"`
+
+	// Warnings lists operator-facing notices about the deployment, such as announced default changes.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func (info InfoMessage) BackendType() BackendType {
