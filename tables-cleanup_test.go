@@ -22,6 +22,7 @@ package madmin
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -219,5 +220,116 @@ func TestTablesCleanupStopsWithoutWaitingForTheStream(t *testing.T) {
 	case <-stopped:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the server did not see the request end")
+	}
+}
+
+// The counts a delete reports beyond the prefix are decoded: the recent
+// objects a deleted prefix keeps, what a failed prefix removed before it
+// stopped, and the tombstones the run wrote.
+func TestTablesCleanupDecodesWhatADeleteChanged(t *testing.T) {
+	srv, _ := sharingTestServer(t, http.StatusOK,
+		`{"deleted":{"prefix":"019/abc","class":"tombstoned","objects":3,"size":30,"tombstoneKept":true,"recent":2}}`+"\n"+
+			`{"failed":{"prefix":"019/def","reason":"object(s) could not be read","objects":5,"size":50}}`+"\n"+
+			`{"summary":{"warehouse":"lakehouse","deleted":1,"deletedObjects":8,"deletedSize":80,"failed":1,"tombstonesWritten":2}}`+"\n")
+
+	events, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{Prefixes: []string{"019/abc", "019/def"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 3 {
+		t.Fatalf("events = %+v", events)
+	}
+	if d := events[0].Deleted; d == nil || d.Recent != 2 || !d.TombstoneKept {
+		t.Errorf("deleted = %+v, want 2 recent objects kept with the tombstone", d)
+	}
+	if f := events[1].Failed; f == nil || f.Prefix != "019/def" || f.Reason == "" || f.Objects != 5 || f.Size != 50 {
+		t.Errorf("failed = %+v, want what it removed before it stopped", f)
+	}
+	if s := events[2].Summary; s == nil || s.TombstonesWritten != 2 {
+		t.Errorf("summary = %+v, want 2 tombstones written", s)
+	}
+}
+
+// A negative minimum age is sent for the server to refuse, rather than
+// dropped so that a delete runs with the default age.
+func TestTablesCleanupSendsNegativeMinAge(t *testing.T) {
+	srv, rec := sharingTestServer(t, http.StatusBadRequest,
+		`{"Code":"XMinioAdminInvalidRequest","Message":"min-age must be a duration of at least 1h0m0s"}`)
+
+	events, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{Prefixes: []string{"019/abc"}, MinAge: -time.Hour})
+	if q := cleanupQuery(t, rec.query); q.Get("min-age") != "-1h0m0s" {
+		t.Errorf("query %q: want min-age=-1h0m0s", rec.query)
+	}
+	if e := ToErrorResponse(err); e.Code != "XMinioAdminInvalidRequest" {
+		t.Fatalf("err = %v, want the server's refusal", err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("events = %+v", events)
+	}
+}
+
+// A stream that ends without a summary or an error was cut short, and is
+// returned as an error so a partial delete is not taken for a finished one.
+func TestTablesCleanupStreamWithoutSummaryIsAnError(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		body   string
+		events int
+	}{
+		{"after an event", `{"deleted":{"prefix":"019/abc","class":"tombstoned","objects":3}}` + "\n", 1},
+		{"empty", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := sharingTestServer(t, http.StatusOK, tc.body)
+			events, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{Prefixes: []string{"019/abc"}})
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("err = %v, want io.ErrUnexpectedEOF", err)
+			}
+			if len(events) != tc.events {
+				t.Fatalf("events = %+v, want %d", events, tc.events)
+			}
+		})
+	}
+}
+
+// The summary is the last event: the iteration ends with it.
+func TestTablesCleanupEndsAtTheSummary(t *testing.T) {
+	srv, _ := sharingTestServer(t, http.StatusOK,
+		`{"summary":{"warehouse":"lakehouse","dryRun":true}}`+"\n"+
+			`{"candidate":{"prefix":"019/abc","class":"generated"}}`+"\n")
+
+	events, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Summary == nil {
+		t.Fatalf("events = %+v, want only the summary", events)
+	}
+}
+
+// retryTablesCleanup keeps the default policy for everything but a busy
+// warehouse.
+func TestRetryTablesCleanup(t *testing.T) {
+	resp := func(status int) *http.Response { return &http.Response{StatusCode: status} }
+	for _, tc := range []struct {
+		name string
+		res  *http.Response
+		body string
+		err  error
+		want bool
+	}{
+		{"dropped connection", nil, "", io.ErrUnexpectedEOF, true},
+		{"busy", resp(http.StatusServiceUnavailable), `{"Code":"XMinioTablesCleanupBusy"}`, nil, false},
+		{"other unavailable", resp(http.StatusServiceUnavailable), `{"Code":"XMinioServerNotInitialized"}`, nil, true},
+		{"unavailable without a JSON body", resp(http.StatusServiceUnavailable), `<html>proxy</html>`, nil, true},
+		{"retryable code on a non-retryable status", resp(http.StatusBadRequest), `{"Code":"SlowDown"}`, nil, true},
+		{"bad request", resp(http.StatusBadRequest), `{"Code":"XMinioAdminInvalidRequest"}`, nil, false},
+		{"conflict", resp(http.StatusConflict), `{"Code":"XMinioTablesCleanupUnverifiable"}`, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := retryTablesCleanup(tc.res, []byte(tc.body), tc.err); got != tc.want {
+				t.Errorf("retryTablesCleanup = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
