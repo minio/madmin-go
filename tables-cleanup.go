@@ -23,6 +23,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"iter"
 	"net/http"
@@ -75,6 +76,19 @@ type TablesCleanupDeleted struct {
 	Objects       int64  `json:"objects"`
 	Size          int64  `json:"size"`
 	TombstoneKept bool   `json:"tombstoneKept"`
+	// Recent counts the objects written within the minimum age while the
+	// prefix was deleted. They are left in place with its tombstones, so the
+	// prefix is not empty.
+	Recent int64 `json:"recent,omitempty"`
+}
+
+// TablesCleanupFailed is a prefix whose delete stopped, with what it had
+// removed by then.
+type TablesCleanupFailed struct {
+	Prefix  string `json:"prefix"`
+	Reason  string `json:"reason"`
+	Objects int64  `json:"objects,omitempty"`
+	Size    int64  `json:"size,omitempty"`
 }
 
 // TablesCleanupProgress reports a long step of the cleanup.
@@ -98,6 +112,9 @@ type TablesCleanupSummary struct {
 	DeletedObjects   int64  `json:"deletedObjects"`
 	DeletedSize      int64  `json:"deletedSize"`
 	Failed           int    `json:"failed"`
+	// TombstonesWritten counts the tombstones a delete wrote, which stay when
+	// it stops or the bucket replicates.
+	TombstonesWritten int `json:"tombstonesWritten,omitempty"`
 }
 
 // TablesCleanupEvent is one event of a cleanup. Exactly one field is set.
@@ -106,7 +123,7 @@ type TablesCleanupEvent struct {
 	Skipped   *TablesCleanupSkipped   `json:"skipped,omitempty"`
 	Stopped   *TablesCleanupStopped   `json:"stopped,omitempty"`
 	Deleted   *TablesCleanupDeleted   `json:"deleted,omitempty"`
-	Failed    *TablesCleanupSkipped   `json:"failed,omitempty"`
+	Failed    *TablesCleanupFailed    `json:"failed,omitempty"`
 	Progress  *TablesCleanupProgress  `json:"progress,omitempty"`
 	Summary   *TablesCleanupSummary   `json:"summary,omitempty"`
 	Error     string                  `json:"error,omitempty"`
@@ -121,13 +138,18 @@ type TablesCleanupOptions struct {
 	// server refuses it on a delete, which names its prefixes instead.
 	Prefix string
 	// MinAge skips a prefix written more recently. Zero uses the server
-	// default of 24 hours; the server refuses less than an hour.
+	// default of 24 hours; the server refuses less than an hour, including a
+	// negative age.
 	MinAge time.Duration
 }
 
 // tablesCleanupBusyCode is the error a delete gets while another cleanup or a
 // table registration holds the warehouse.
 const tablesCleanupBusyCode = "XMinioTablesCleanupBusy"
+
+// errTablesCleanupTruncated ends a cleanup whose stream stopped before its
+// summary, so a delete cut short is not taken for a finished one.
+var errTablesCleanupTruncated = fmt.Errorf("tables cleanup stream ended before its summary: %w", io.ErrUnexpectedEOF)
 
 // retryTablesCleanup repeats a cleanup request as executeMethod does by
 // default, except when the warehouse is busy: the lock can be held for as long
@@ -149,9 +171,11 @@ func retryTablesCleanup(res *http.Response, body []byte, err error) bool {
 // when opts names prefixes, deletes those of them the server still finds
 // unreferenced. A delete cannot be undone. Events stream as the server
 // produces them, ending with a summary; a failure after the first event
-// arrives as an error. Stopping the iteration closes the connection, which
-// stops a delete the server is running; the prefixes it had not finished
-// keep their tombstones, and naming them again finishes them.
+// arrives as an error, as does a stream that ends before its summary.
+// Stopping the iteration closes the connection, which stops a delete the
+// server is running: the prefix it was deleting keeps its tombstone, the
+// prefixes it had not reached are untouched, and naming any of them again
+// finishes them.
 func (adm *AdminClient) TablesCleanup(ctx context.Context, warehouse string, opts TablesCleanupOptions) iter.Seq2[TablesCleanupEvent, error] {
 	return func(yield func(TablesCleanupEvent, error) bool) {
 		values := make(url.Values)
@@ -173,7 +197,9 @@ func (adm *AdminClient) TablesCleanup(ctx context.Context, warehouse string, opt
 		if opts.Prefix != "" {
 			values.Set("prefix", opts.Prefix)
 		}
-		if opts.MinAge > 0 {
+		// Any nonzero age is sent, so the server refuses an invalid one
+		// instead of a delete running with its default.
+		if opts.MinAge != 0 {
 			values.Set("min-age", opts.MinAge.String())
 		}
 
@@ -199,16 +225,19 @@ func (adm *AdminClient) TablesCleanup(ctx context.Context, warehouse string, opt
 			var e TablesCleanupEvent
 			if err := dec.Decode(&e); err != nil {
 				if errors.Is(err, io.EOF) {
-					return
+					// The server ends every stream with a summary or an
+					// error, so one without either was cut short.
+					yield(TablesCleanupEvent{}, errTablesCleanupTruncated)
+				} else {
+					yield(TablesCleanupEvent{}, err)
 				}
-				yield(TablesCleanupEvent{}, err)
 				return
 			}
 			if e.Error != "" {
 				yield(TablesCleanupEvent{}, errors.New(e.Error))
 				return
 			}
-			if !yield(e, nil) {
+			if !yield(e, nil) || e.Summary != nil {
 				return
 			}
 		}
