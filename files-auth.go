@@ -46,15 +46,56 @@ const (
 	// FilesAuthTLSCABundle is the PEM bundle that client certificates are
 	// verified against.
 	FilesAuthTLSCABundle FilesAuthKind = "tls_ca_bundle"
+
+	// FilesAuthKrb5IDMap is a FilesKrb5IDMap in JSON: the uid, gid and groups
+	// each Kerberos principal acts as. A principal it does not name acts as the
+	// export's anonymous user.
+	FilesAuthKrb5IDMap FilesAuthKind = "krb5_idmap"
 )
 
 // Defined reports whether k is one of the kinds named above.
 func (k FilesAuthKind) Defined() bool {
 	switch k {
-	case FilesAuthKrb5Keytab, FilesAuthTLSCertChain, FilesAuthTLSPrivateKey, FilesAuthTLSCABundle:
+	case FilesAuthKrb5Keytab, FilesAuthTLSCertChain, FilesAuthTLSPrivateKey, FilesAuthTLSCABundle, FilesAuthKrb5IDMap:
 		return true
 	}
 	return false
+}
+
+// FilesKrb5Principal is the identity one Kerberos principal acts as on AIStor
+// Files.
+type FilesKrb5Principal struct {
+	// Principal is the client principal as Kerberos names it, realm
+	// included, such as "alice@EXAMPLE.COM". It is matched exactly.
+	Principal string `json:"principal"`
+
+	// UID and GID are the user and primary group the principal acts as. UID
+	// may not be 0.
+	UID uint32 `json:"uid"`
+	GID uint32 `json:"gid"`
+
+	// Groups are the principal's supplementary groups.
+	Groups []uint32 `json:"groups,omitempty"`
+}
+
+// FilesKrb5IDMap is the whole principal table AIStor Files resolves Kerberos
+// principals from. Storing one replaces the table before it, and an empty
+// table maps every principal to the anonymous user.
+type FilesKrb5IDMap struct {
+	Principals []FilesKrb5Principal `json:"principals"`
+}
+
+// Material returns m as the FilesAuthKrb5IDMap asset SetFilesAuth sends. The
+// server checks the table.
+func (m FilesKrb5IDMap) Material() (FilesAuthMaterial, error) {
+	if m.Principals == nil {
+		m.Principals = []FilesKrb5Principal{}
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return FilesAuthMaterial{}, err
+	}
+	return FilesAuthMaterial{Kind: FilesAuthKrb5IDMap, Bytes: b}, nil
 }
 
 // FilesAuthMaterial is one piece of material sent by SetFilesAuth. It is the
@@ -182,7 +223,7 @@ const (
 // FilesAuthSubsystem is one AIStor Files subsystem's outcome for the latest reload
 // that reached it.
 type FilesAuthSubsystem struct {
-	// Name is "tls" or "krb5".
+	// Name is "tls", "krb5" or "idmap".
 	Name string `json:"name"`
 
 	// Outcome is AIStor Files' own word for what the reload did.
@@ -288,7 +329,8 @@ type FilesAuthResponse struct {
 // The body is encrypted with the caller's secret key. The server refuses the
 // call when the cluster has no KMS, and checks the merged set before it stores
 // it: the private key must belong to the certificate chain, every certificate
-// must parse, and the keytab must be an MIT keytab.
+// must parse, the keytab must be an MIT keytab, and the principal table must
+// be a valid FilesKrb5IDMap.
 //
 // The reply describes the stored set by digest and reports every node's
 // outcome. A node the cluster cannot reach does not fail the call.
