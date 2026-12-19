@@ -244,3 +244,51 @@ func TestFilesNFSClientNeedsAttention(t *testing.T) {
 		}
 	}
 }
+
+// TestCompactFilesExportRequest verifies the path CompactFilesExport sends, a
+// name or an id escaped as one segment, and that it decodes each node's answer.
+func TestCompactFilesExportRequest(t *testing.T) {
+	server, seen := newFilesJSONServer(t, http.StatusOK, `{"name": "carol", "exportID": 4, "waiting": 93, "nodes": {
+  "node1:9000": {"waiting": 37},
+  "node2:9000": {"waiting": 56},
+  "node3:9000": {"waiting": 0, "code": "NodeUnreachable", "detail": "connection refused"}}}`)
+	client := newFilesExportsTestClient(t, server.URL)
+
+	got, err := client.CompactFilesExport(context.Background(), "carol")
+	if err != nil {
+		t.Fatalf("CompactFilesExport: %v", err)
+	}
+	want := FilesCompactResult{Name: "carol", ExportID: 4, Waiting: 93, Nodes: map[string]FilesNodeCompact{
+		"node1:9000": {Waiting: 37},
+		"node2:9000": {Waiting: 56},
+		"node3:9000": {Code: FilesErrNodeUnreachable, Detail: "connection refused"},
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("CompactFilesExport decoded %+v, want %+v", got, want)
+	}
+	if _, err := client.CompactFilesExport(context.Background(), "a b"); err != nil {
+		t.Fatalf("CompactFilesExport: %v", err)
+	}
+	if len(*seen) != 2 {
+		t.Fatalf("CompactFilesExport sent %d requests, want 2", len(*seen))
+	}
+	for i, wantPath := range []string{"/minio/admin/files/v1/exports/carol/compact", "/minio/admin/files/v1/exports/a%20b/compact"} {
+		req := (*seen)[i]
+		if req.method != http.MethodPost || req.rawPath != wantPath || len(req.query) != 0 {
+			t.Errorf("request %d sent %s %s?%v, want POST %s", i, req.method, req.rawPath, req.query, wantPath)
+		}
+	}
+}
+
+// TestCompactFilesExportRefusesAnEmptyExport verifies that a call naming no
+// export sends nothing.
+func TestCompactFilesExportRefusesAnEmptyExport(t *testing.T) {
+	server, seen := newFilesJSONServer(t, http.StatusOK, `{}`)
+	client := newFilesExportsTestClient(t, server.URL)
+	if _, err := client.CompactFilesExport(context.Background(), ""); err == nil {
+		t.Error("CompactFilesExport accepted an empty export")
+	}
+	if len(*seen) != 0 {
+		t.Errorf("a refused export sent %d requests", len(*seen))
+	}
+}

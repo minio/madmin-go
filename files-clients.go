@@ -293,3 +293,54 @@ func (adm *AdminClient) EvictFilesClient(ctx context.Context, export, node strin
 	})
 	return result, err
 }
+
+// FilesCompactResult is the reply of CompactFilesExport.
+type FilesCompactResult struct {
+	Name     string `json:"name"`
+	ExportID uint64 `json:"exportID"`
+
+	// Waiting is the sum of Waiting over the nodes that started the compaction.
+	Waiting uint64 `json:"waiting"`
+
+	// Nodes holds each node that serves the export or did not start the
+	// compaction, keyed by node. A node that runs no cell of the export is left
+	// out.
+	Nodes map[string]FilesNodeCompact `json:"nodes"`
+}
+
+// FilesNodeCompact is one node's answer to a compaction.
+type FilesNodeCompact struct {
+	// Waiting is how many chunks AIStor Files on the node already knew to fold
+	// when the request arrived. Its compaction sweeper walks the export's chunk map
+	// again before it folds, so a node can report 0 and still find chunks.
+	Waiting uint64 `json:"waiting"`
+
+	// Code is why the node did not start the compaction, with Detail:
+	// FilesErrNodeUnreachable when the node, its AIStor or AIStor Files on it
+	// did not answer or AIStor Files answered with an error,
+	// FilesErrNotImplemented when the node's AIStor or AIStor Files on it
+	// predates compaction, and FilesErrInternalError when the server failed
+	// while asking the node.
+	Code   string `json:"code,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// CompactFilesExport asks AIStor Files on every node that serves an export
+// to fold each chunk that holds more than one slice, without waiting for its file
+// to go quiet. It returns once every node has answered, before the folds run.
+// A node that did not start the compaction is reported in Nodes with its Code
+// rather than failing the call, so calling again asks every node again.
+func (adm *AdminClient) CompactFilesExport(ctx context.Context, export string) (FilesCompactResult, error) {
+	relPath, err := filesExportPath(export, "/compact")
+	if err != nil {
+		return FilesCompactResult{}, err
+	}
+	var result FilesCompactResult
+	err = adm.filesWrite(ctx, filesWriteRequest{
+		method:        http.MethodPost,
+		reqData:       requestData{relPath: relPath},
+		out:           &result,
+		repeatUnknown: true,
+	})
+	return result, err
+}
