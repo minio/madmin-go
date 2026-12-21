@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -273,26 +274,42 @@ func TestTablesCleanupSendsNegativeMinAge(t *testing.T) {
 
 // A stream that ends without a summary or an error was cut short, and is
 // returned as an error so a partial delete is not taken for a finished one.
+// A delete's error also wraps ErrTablesCleanupOutcomeUnknown: the server may
+// have deleted prefixes it had not yet reported.
 func TestTablesCleanupStreamWithoutSummaryIsAnError(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		body   string
 		events int
+		cutEOF bool
 	}{
-		{"after an event", `{"deleted":{"prefix":"019/abc","class":"tombstoned","objects":3}}` + "\n", 1},
-		{"empty", "", 0},
-		{"cut mid-line", `{"deleted":{"prefix":"019/ab`, 0},
+		{"after an event", `{"deleted":{"prefix":"019/abc","class":"tombstoned","objects":3}}` + "\n", 1, true},
+		{"empty", "", 0, true},
+		{"cut mid-line", `{"deleted":{"prefix":"019/ab`, 0, true},
+		{"not JSON", "<html>proxy</html>\n", 0, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv, _ := sharingTestServer(t, http.StatusOK, tc.body)
-			events, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{Prefixes: []string{"019/abc"}})
-			if !errors.Is(err, io.ErrUnexpectedEOF) {
-				t.Fatalf("err = %v, want io.ErrUnexpectedEOF", err)
-			}
-			if len(events) != tc.events {
-				t.Fatalf("events = %+v, want %d", events, tc.events)
-			}
-		})
+		for _, del := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/delete=%v", tc.name, del), func(t *testing.T) {
+				srv, _ := sharingTestServer(t, http.StatusOK, tc.body)
+				var opts TablesCleanupOptions
+				if del {
+					opts.Prefixes = []string{"019/abc"}
+				}
+				events, err := collectTablesCleanup(t, testAdminClient(t, srv), opts)
+				if err == nil {
+					t.Fatal("err = nil, want the stream's error")
+				}
+				if got := errors.Is(err, io.ErrUnexpectedEOF); got != tc.cutEOF {
+					t.Errorf("err = %v, io.ErrUnexpectedEOF = %v, want %v", err, got, tc.cutEOF)
+				}
+				if got := errors.Is(err, ErrTablesCleanupOutcomeUnknown); got != del {
+					t.Errorf("err = %v, outcome unknown = %v, want %v", err, got, del)
+				}
+				if len(events) != tc.events {
+					t.Fatalf("events = %+v, want %d", events, tc.events)
+				}
+			})
+		}
 	}
 }
 
@@ -339,10 +356,11 @@ func TestRetryTablesCleanup(t *testing.T) {
 }
 
 // cleanupReply is one answer of cleanupScriptedServer. A zero status closes
-// the connection without an answer.
+// the connection without an answer, and cut closes it partway through body.
 type cleanupReply struct {
 	status int
 	body   string
+	cut    bool
 }
 
 // cleanupScriptedServer answers the nth request with replies[n], and every
@@ -353,11 +371,15 @@ func cleanupScriptedServer(t *testing.T, replies ...cleanupReply) (*httptest.Ser
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
 		reply := replies[min(int(n.Add(1))-1, len(replies)-1)]
-		if reply.status == 0 {
+		if reply.status == 0 || reply.cut {
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {
 				t.Errorf("hijack: %v", err)
 				return
+			}
+			if reply.cut {
+				fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nContent-Length: %d\r\n\r\n%s",
+					reply.status, http.StatusText(reply.status), len(reply.body)+100, reply.body)
 			}
 			conn.Close()
 			return
@@ -382,19 +404,19 @@ func TestTablesCleanupDeleteIsNotRepeatedWhenItMayHaveRun(t *testing.T) {
 		unknown  bool
 	}{
 		{"dropped connection", cleanupReply{}, 1, true},
-		{"proxy 502", cleanupReply{http.StatusBadGateway, "<html>bad gateway</html>"}, 1, true},
-		{"proxy 504", cleanupReply{http.StatusGatewayTimeout, `{"Code":"GatewayTimeout"}`}, 1, true},
-		{"503 without a code", cleanupReply{http.StatusServiceUnavailable, "upstream unavailable"}, 1, true},
-		{"503 JSON without a code", cleanupReply{http.StatusServiceUnavailable, `{"message":"no healthy upstream"}`}, 1, true},
-		{"5xx SlowDown", cleanupReply{http.StatusServiceUnavailable, `{"Code":"SlowDown"}`}, 1, true},
-		{"server not initialized", cleanupReply{http.StatusServiceUnavailable, `{"Code":"XMinioServerNotInitialized"}`}, 2, false},
-		{"4xx SlowDown", cleanupReply{http.StatusTooManyRequests, `{"Code":"SlowDown"}`}, 2, false},
-		{"busy", cleanupReply{http.StatusServiceUnavailable, `{"Code":"XMinioTablesCleanupBusy"}`}, 1, false},
-		{"refused", cleanupReply{http.StatusBadRequest, `{"Code":"XMinioAdminInvalidRequest"}`}, 1, false},
+		{"proxy 502", cleanupReply{http.StatusBadGateway, "<html>bad gateway</html>", false}, 1, true},
+		{"proxy 504", cleanupReply{http.StatusGatewayTimeout, `{"Code":"GatewayTimeout"}`, false}, 1, true},
+		{"503 without a code", cleanupReply{http.StatusServiceUnavailable, "upstream unavailable", false}, 1, true},
+		{"503 JSON without a code", cleanupReply{http.StatusServiceUnavailable, `{"message":"no healthy upstream"}`, false}, 1, true},
+		{"5xx SlowDown", cleanupReply{http.StatusServiceUnavailable, `{"Code":"SlowDown"}`, false}, 1, true},
+		{"server not initialized", cleanupReply{http.StatusServiceUnavailable, `{"Code":"XMinioServerNotInitialized"}`, false}, 2, false},
+		{"4xx SlowDown", cleanupReply{http.StatusTooManyRequests, `{"Code":"SlowDown"}`, false}, 2, false},
+		{"busy", cleanupReply{http.StatusServiceUnavailable, `{"Code":"XMinioTablesCleanupBusy"}`, false}, 1, false},
+		{"refused", cleanupReply{http.StatusBadRequest, `{"Code":"XMinioAdminInvalidRequest"}`, false}, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setMaxRetry(t, 2)
-			srv, requests := cleanupScriptedServer(t, tc.first, cleanupReply{http.StatusOK, cleanupDoneStream})
+			srv, requests := cleanupScriptedServer(t, tc.first, cleanupReply{http.StatusOK, cleanupDoneStream, false})
 
 			_, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{Prefixes: []string{"019/abc"}})
 			if n := requests.Load(); n != tc.requests {
@@ -413,9 +435,44 @@ func TestTablesCleanupDeleteIsNotRepeatedWhenItMayHaveRun(t *testing.T) {
 	}
 }
 
+// An error answer whose body is cut off cannot show it came from AIStor before
+// the delete ran, so the delete is not repeated and its outcome is unknown. A
+// listing is repeated.
+func TestTablesCleanupErrorBodyCutOff(t *testing.T) {
+	for _, first := range []cleanupReply{
+		{http.StatusBadGateway, "<html>bad gat", true},
+		{http.StatusGatewayTimeout, `{"Code":"GatewayTi`, true},
+		{http.StatusBadRequest, `{"Code":"XMinioAdminInv`, true},
+	} {
+		t.Run(strconv.Itoa(first.status), func(t *testing.T) {
+			setMaxRetry(t, 2)
+			srv, requests := cleanupScriptedServer(t, first, cleanupReply{http.StatusOK, cleanupDoneStream, false})
+
+			_, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{Prefixes: []string{"019/abc"}})
+			if !errors.Is(err, ErrTablesCleanupOutcomeUnknown) {
+				t.Errorf("delete err = %v, want ErrTablesCleanupOutcomeUnknown", err)
+			}
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Errorf("delete err = %v, want the read error io.ErrUnexpectedEOF", err)
+			}
+			if n := requests.Load(); n != 1 {
+				t.Errorf("the server received %d delete requests, want 1", n)
+			}
+
+			requests.Store(0)
+			if _, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{}); err != nil {
+				t.Fatalf("listing err = %v, want the repeat's summary", err)
+			}
+			if n := requests.Load(); n != 2 {
+				t.Errorf("the server received %d listing requests, want 2", n)
+			}
+		})
+	}
+}
+
 // The error a delete of unknown outcome wraps still carries the answer.
 func TestTablesCleanupOutcomeUnknownKeepsTheAnswer(t *testing.T) {
-	srv, _ := cleanupScriptedServer(t, cleanupReply{http.StatusGatewayTimeout, `{"Code":"GatewayTimeout","Message":"upstream timed out"}`})
+	srv, _ := cleanupScriptedServer(t, cleanupReply{http.StatusGatewayTimeout, `{"Code":"GatewayTimeout","Message":"upstream timed out"}`, false})
 
 	_, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{Prefixes: []string{"019/abc"}})
 	if !errors.Is(err, ErrTablesCleanupOutcomeUnknown) {
@@ -428,10 +485,10 @@ func TestTablesCleanupOutcomeUnknownKeepsTheAnswer(t *testing.T) {
 
 // A listing changes nothing, so it keeps the default retries.
 func TestTablesCleanupListIsRepeated(t *testing.T) {
-	for _, first := range []cleanupReply{{}, {http.StatusBadGateway, "<html>bad gateway</html>"}} {
+	for _, first := range []cleanupReply{{}, {http.StatusBadGateway, "<html>bad gateway</html>", false}} {
 		t.Run(fmt.Sprint(first.status), func(t *testing.T) {
 			setMaxRetry(t, 2)
-			srv, requests := cleanupScriptedServer(t, first, cleanupReply{http.StatusOK, cleanupDoneStream})
+			srv, requests := cleanupScriptedServer(t, first, cleanupReply{http.StatusOK, cleanupDoneStream, false})
 
 			if _, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{}); err != nil {
 				t.Fatal(err)

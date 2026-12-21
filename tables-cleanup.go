@@ -152,7 +152,9 @@ const tablesCleanupBusyCode = "XMinioTablesCleanupBusy"
 var errTablesCleanupTruncated = fmt.Errorf("tables cleanup stream ended before its summary: %w", io.ErrUnexpectedEOF)
 
 // ErrTablesCleanupOutcomeUnknown wraps the error of a delete that may have run
-// on the server: the request was sent, and no answer came from AIStor itself.
+// on the server: the request was sent, and AIStor's answer did not arrive in
+// full, either because none came from AIStor itself or because its stream
+// ended before the summary.
 // The delete is not sent again; listing the warehouse shows what is left, and
 // naming those prefixes again finishes them.
 var ErrTablesCleanupOutcomeUnknown = errors.New("tables cleanup: the delete may have run")
@@ -283,10 +285,12 @@ func (adm *AdminClient) TablesCleanup(ctx context.Context, warehouse string, opt
 				if errors.Is(err, io.EOF) {
 					// The server ends every stream with a summary or an
 					// error, so one without either was cut short.
-					yield(TablesCleanupEvent{}, errTablesCleanupTruncated)
-				} else {
-					yield(TablesCleanupEvent{}, err)
+					err = errTablesCleanupTruncated
 				}
+				if deleteRetry != nil {
+					err = fmt.Errorf("%w: %w", ErrTablesCleanupOutcomeUnknown, err)
+				}
+				yield(TablesCleanupEvent{}, err)
 				return
 			}
 			if e.Error != "" {
