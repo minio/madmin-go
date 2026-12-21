@@ -227,7 +227,8 @@ type requestData struct {
 	// retry, when set, decides whether executeMethod repeats the request after
 	// an attempt that did not succeed. It is called with the attempt's
 	// transport error, or with its response and the body read from it, which
-	// leaves the response's own body unread. When the hook declines a
+	// leaves the response's own body unread. A failure to read that body is
+	// given as a transport error. When the hook declines a
 	// response, executeMethod returns that same response. A transport error
 	// that came before the request had a connection, so that nothing was sent,
 	// is given as a *requestNotSentError. A refused connection ends the call
@@ -529,6 +530,11 @@ func (adm AdminClient) executeMethod(ctx context.Context, method string, reqData
 		// Close without draining: what is past the limit is not read.
 		res.Body.Close()
 		if err != nil {
+			if reqData.retry != nil && reqData.retry(nil, nil, err) {
+				// Its body is closed, so a last attempt returns only err.
+				res = nil
+				continue
+			}
 			return nil, err
 		}
 
