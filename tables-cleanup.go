@@ -151,6 +151,12 @@ const tablesCleanupBusyCode = "XMinioTablesCleanupBusy"
 // summary, so a delete cut short is not taken for a finished one.
 var errTablesCleanupTruncated = fmt.Errorf("tables cleanup stream ended before its summary: %w", io.ErrUnexpectedEOF)
 
+// ErrTablesCleanupOutcomeUnknown wraps the error of a delete that may have run
+// on the server: the request was sent, and no answer came from AIStor itself.
+// The delete is not sent again; listing the warehouse shows what is left, and
+// naming those prefixes again finishes them.
+var ErrTablesCleanupOutcomeUnknown = errors.New("tables cleanup: the delete may have run")
+
 // retryTablesCleanup repeats a cleanup request as executeMethod does by
 // default, except when the warehouse is busy: the lock can be held for as long
 // as a delete takes, which outlasts the retries, so the caller decides.
@@ -166,12 +172,49 @@ func retryTablesCleanup(res *http.Response, body []byte, err error) bool {
 	return isAdminErrCodeRetryable(e.Code) || isHTTPStatusRetryable(res.StatusCode)
 }
 
+// tablesCleanupDeleteRetry is the retry policy of a delete. A delete changes
+// nothing before its stream starts, so an error AIStor answers with means it
+// did not run, and the request is repeated as retryTablesCleanup decides. Any
+// other attempt that was sent may have deleted prefixes, and repeating it
+// would report only what the repeat found, so it ends the call with unknown
+// set.
+type tablesCleanupDeleteRetry struct {
+	unknown bool
+}
+
+// next has the signature of requestData.retry.
+func (r *tablesCleanupDeleteRetry) next(res *http.Response, body []byte, err error) bool {
+	if err != nil {
+		var notSent *requestNotSentError
+		if errors.As(err, &notSent) || filesNotSent(err) {
+			return true
+		}
+		r.unknown = true
+		return false
+	}
+	var e ErrorResponse
+	switch {
+	case res.StatusCode == http.StatusBadGateway, res.StatusCode == http.StatusGatewayTimeout,
+		json.Unmarshal(body, &e) != nil, e.Code == "":
+		// A proxy answers this way, also while the server runs the delete.
+		r.unknown = true
+		return false
+	case res.StatusCode >= 500 && isAdminErrCodeRetryable(e.Code):
+		// A deadline or a failed quorum can be answered after a write.
+		r.unknown = true
+		return false
+	}
+	return retryTablesCleanup(res, body, nil)
+}
+
 // TablesCleanup lists the prefixes of a warehouse bucket that no table,
 // view, function, live table file or Delta Sharing share references, or,
 // when opts names prefixes, deletes those of them the server still finds
 // unreferenced. A delete cannot be undone. Events stream as the server
 // produces them, ending with a summary; a failure after the first event
-// arrives as an error, as does a stream that ends before its summary.
+// arrives as an error, as does a stream that ends before its summary. A
+// delete is sent again only when it is known not to have run; when it may
+// have, the error wraps ErrTablesCleanupOutcomeUnknown.
 // Stopping the iteration closes the connection, which stops a delete the
 // server is running: the prefix it was deleting keeps its tombstone, the
 // prefixes it had not reached are untouched, and naming any of them again
@@ -181,7 +224,11 @@ func (adm *AdminClient) TablesCleanup(ctx context.Context, warehouse string, opt
 		values := make(url.Values)
 		values.Set("warehouse", warehouse)
 		var body []byte
+		retry := retryTablesCleanup
+		var deleteRetry *tablesCleanupDeleteRetry
 		if len(opts.Prefixes) > 0 {
+			deleteRetry = &tablesCleanupDeleteRetry{}
+			retry = deleteRetry.next
 			values.Set("confirm", "true")
 			var err error
 			body, err = json.Marshal(struct {
@@ -207,9 +254,14 @@ func (adm *AdminClient) TablesCleanup(ctx context.Context, warehouse string, opt
 			relPath:     adminAPIPrefix + "/tables/cleanup",
 			queryValues: values,
 			content:     body,
-			retry:       retryTablesCleanup,
+			retry:       retry,
 		})
+		// unknown reports whether the last attempt may have run a delete.
+		unknown := deleteRetry != nil && deleteRetry.unknown
 		if err != nil {
+			if unknown {
+				err = fmt.Errorf("%w: %w", ErrTablesCleanupOutcomeUnknown, err)
+			}
 			yield(TablesCleanupEvent{}, err)
 			return
 		}
@@ -217,7 +269,11 @@ func (adm *AdminClient) TablesCleanup(ctx context.Context, warehouse string, opt
 		// the rest of the cleanup. An error response is already in memory.
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			yield(TablesCleanupEvent{}, httpRespToErrorResponse(resp))
+			err := httpRespToErrorResponse(resp)
+			if unknown {
+				err = fmt.Errorf("%w: %w", ErrTablesCleanupOutcomeUnknown, err)
+			}
+			yield(TablesCleanupEvent{}, err)
 			return
 		}
 		dec := json.NewDecoder(resp.Body)
