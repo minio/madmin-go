@@ -306,3 +306,34 @@ func TestSetFilesAuthSignsWithTheEncryptingCredential(t *testing.T) {
 		t.Errorf("the attempts were signed by ak%q, want ak%q", signers, want)
 	}
 }
+
+// Material encodes the principal table as the krb5_idmap asset, and an empty
+// table as an empty list, which the server stores to map every principal to the
+// anonymous user.
+func TestFilesKrb5IDMapMaterial(t *testing.T) {
+	if !FilesAuthKrb5IDMap.Defined() {
+		t.Fatalf("%s is not defined", FilesAuthKrb5IDMap)
+	}
+	m := FilesKrb5IDMap{Principals: []FilesKrb5Principal{
+		{Principal: "alice@EXAMPLE.COM", UID: 1001, GID: 1001, Groups: []uint32{2000, 2001}},
+		{Principal: "bob@EXAMPLE.COM", UID: 1002, GID: 1002},
+	}}
+	got, err := m.Material()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"principals":[{"principal":"alice@EXAMPLE.COM","uid":1001,"gid":1001,"groups":[2000,2001]},` +
+		`{"principal":"bob@EXAMPLE.COM","uid":1002,"gid":1002}]}`
+	// The kind is the wire contract with AIStor, so it is pinned as a literal.
+	if got.Kind != "krb5_idmap" || string(got.Bytes) != want {
+		t.Fatalf("got %s %s, want krb5_idmap %s", got.Kind, got.Bytes, want)
+	}
+
+	empty, err := FilesKrb5IDMap{}.Material()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(empty.Bytes) != `{"principals":[]}` {
+		t.Fatalf("an empty table encodes as %s", empty.Bytes)
+	}
+}
