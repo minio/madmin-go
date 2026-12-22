@@ -407,9 +407,11 @@ func cleanupScriptedServer(t *testing.T, replies ...cleanupReply) (*httptest.Ser
 
 const cleanupDoneStream = `{"summary":{"warehouse":"lakehouse"}}` + "\n"
 
-// A delete is sent again only after an answer AIStor gave before running it.
-// One that may have run ends the call with ErrTablesCleanupOutcomeUnknown, so
-// the caller does not take a repeat's summary for the first attempt's.
+// A delete is sent again only after AIStor answered that it was still
+// starting. Any answer a proxy could have sent after losing AIStor's, even JSON
+// with a code, ends the call with ErrTablesCleanupOutcomeUnknown, so the caller
+// does not take a repeat's summary for the first attempt's. A 4xx refused the
+// request itself, so it ends the call with its own error.
 func TestTablesCleanupDeleteIsNotRepeatedWhenItMayHaveRun(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -423,8 +425,13 @@ func TestTablesCleanupDeleteIsNotRepeatedWhenItMayHaveRun(t *testing.T) {
 		{"503 without a code", cleanupReply{http.StatusServiceUnavailable, "upstream unavailable", false}, 1, true},
 		{"503 JSON without a code", cleanupReply{http.StatusServiceUnavailable, `{"message":"no healthy upstream"}`, false}, 1, true},
 		{"5xx SlowDown", cleanupReply{http.StatusServiceUnavailable, `{"Code":"SlowDown"}`, false}, 1, true},
+		{"gateway 503 with its own code", cleanupReply{http.StatusServiceUnavailable, `{"code":"ServiceUnavailable","message":"upstream connection lost"}`, false}, 1, true},
+		{"500 with a code", cleanupReply{http.StatusInternalServerError, `{"Code":"InternalError"}`, false}, 1, true},
+		{"not initialized behind a 502", cleanupReply{http.StatusBadGateway, `{"Code":"XMinioServerNotInitialized"}`, false}, 1, true},
+		{"success other than 200", cleanupReply{http.StatusNoContent, "", false}, 1, true},
 		{"server not initialized", cleanupReply{http.StatusServiceUnavailable, `{"Code":"XMinioServerNotInitialized"}`, false}, 2, false},
-		{"4xx SlowDown", cleanupReply{http.StatusTooManyRequests, `{"Code":"SlowDown"}`, false}, 2, false},
+		{"4xx SlowDown", cleanupReply{http.StatusTooManyRequests, `{"Code":"SlowDown"}`, false}, 1, false},
+		{"request timeout", cleanupReply{http.StatusRequestTimeout, `{"Code":"RequestTimeout"}`, false}, 1, false},
 		{"busy", cleanupReply{http.StatusServiceUnavailable, `{"Code":"XMinioTablesCleanupBusy"}`, false}, 1, false},
 		{"refused", cleanupReply{http.StatusBadRequest, `{"Code":"XMinioAdminInvalidRequest"}`, false}, 1, false},
 	} {
@@ -536,8 +543,13 @@ func TestTablesCleanupDeleteRetry(t *testing.T) {
 		{"not JSON", resp(http.StatusServiceUnavailable), "<html>", nil, false, true},
 		{"JSON without a code", resp(http.StatusServiceUnavailable), `{"message":"no healthy upstream"}`, nil, false, true},
 		{"5xx RequestTimeout", resp(http.StatusServiceUnavailable), `{"Code":"RequestTimeout"}`, nil, false, true},
+		{"gateway 503 with its own code", resp(http.StatusServiceUnavailable), `{"code":"ServiceUnavailable"}`, nil, false, true},
+		{"500 with a code", resp(http.StatusInternalServerError), `{"Code":"InternalError"}`, nil, false, true},
+		{"busy behind a 502", resp(http.StatusBadGateway), `{"Code":"XMinioTablesCleanupBusy"}`, nil, false, true},
+		{"3xx", resp(http.StatusMultipleChoices), "", nil, false, true},
 		{"server not initialized", resp(http.StatusServiceUnavailable), `{"Code":"XMinioServerNotInitialized"}`, nil, true, false},
-		{"4xx RequestTimeout", resp(http.StatusRequestTimeout), `{"Code":"RequestTimeout"}`, nil, true, false},
+		{"4xx RequestTimeout", resp(http.StatusRequestTimeout), `{"Code":"RequestTimeout"}`, nil, false, false},
+		{"4xx not JSON", resp(http.StatusRequestEntityTooLarge), "<html>too large</html>", nil, false, false},
 		{"busy", resp(http.StatusServiceUnavailable), `{"Code":"XMinioTablesCleanupBusy"}`, nil, false, false},
 		{"refused", resp(http.StatusConflict), `{"Code":"XMinioTablesCleanupUnverifiable"}`, nil, false, false},
 	} {
