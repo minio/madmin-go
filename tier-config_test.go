@@ -179,3 +179,74 @@ func TestTierConfigEqual(t *testing.T) {
 		t.Fatal("a nil backend should not equal a zero-value backend")
 	}
 }
+
+func TestTierConfigCloneRedactsSecrets(t *testing.T) {
+	const secret = "top-secret"
+
+	testCases := []struct {
+		name string
+		cfg  TierConfig
+		leak func(TierConfig) string
+	}{
+		{
+			name: "s3",
+			cfg:  TierConfig{Type: S3, Name: "S3TIER", S3: &TierS3{AccessKey: "ak", SecretKey: secret}},
+			leak: func(c TierConfig) string { return c.S3.SecretKey },
+		},
+		{
+			name: "azure account key",
+			cfg:  TierConfig{Type: Azure, Name: "AZTIER", Azure: &TierAzure{AccountName: "acct", AccountKey: secret}},
+			leak: func(c TierConfig) string { return c.Azure.AccountKey },
+		},
+		{
+			name: "azure service principal",
+			cfg: TierConfig{Type: Azure, Name: "AZSPTIER", Azure: &TierAzure{
+				AccountName: "acct",
+				SPAuth:      ServicePrincipalAuth{TenantID: "tenant", ClientID: "client", ClientSecret: secret},
+			}},
+			leak: func(c TierConfig) string { return c.Azure.SPAuth.ClientSecret },
+		},
+		{
+			name: "gcs",
+			cfg:  TierConfig{Type: GCS, Name: "GCSTIER", GCS: &TierGCS{Creds: secret}},
+			leak: func(c TierConfig) string { return c.GCS.Creds },
+		},
+		{
+			name: "minio",
+			cfg:  TierConfig{Type: MinIO, Name: "MINIOTIER", MinIO: &TierMinIO{AccessKey: "ak", SecretKey: secret}},
+			leak: func(c TierConfig) string { return c.MinIO.SecretKey },
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cloned := tc.cfg.Clone()
+
+			if got := tc.leak(cloned); got != "REDACTED" {
+				t.Errorf("secret in clone = %q, want REDACTED", got)
+			}
+			if got := tc.leak(tc.cfg); got != secret {
+				t.Errorf("Clone changed the original: secret = %q, want %q", got, secret)
+			}
+		})
+	}
+}
+
+func TestTierConfigCloneKeepsServicePrincipalIdentity(t *testing.T) {
+	cfg := TierConfig{Type: Azure, Name: "AZSPTIER", Azure: &TierAzure{
+		SPAuth: ServicePrincipalAuth{TenantID: "tenant", ClientID: "client", ClientSecret: "secret"},
+	}}
+
+	sp := cfg.Clone().Azure.SPAuth
+	if sp.TenantID != "tenant" || sp.ClientID != "client" {
+		t.Errorf("Clone dropped the service principal identity: %+v", sp)
+	}
+}
+
+func TestTierConfigCloneLeavesEmptyServicePrincipalEmpty(t *testing.T) {
+	cfg := TierConfig{Type: Azure, Name: "AZTIER", Azure: &TierAzure{AccountName: "acct", AccountKey: "key"}}
+
+	if sp := cfg.Clone().Azure.SPAuth; sp != (ServicePrincipalAuth{}) {
+		t.Errorf("account key tier gained service principal fields: %+v", sp)
+	}
+}
