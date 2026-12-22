@@ -526,7 +526,9 @@ func (adm AdminClient) executeMethod(ctx context.Context, method string, reqData
 		}
 
 		// Read the body to be saved later.
-		errBodyBytes, err := io.ReadAll(io.LimitReader(res.Body, errorBodyLimit))
+		// Assigned to the named err, so a last attempt repeated here returns it.
+		var errBodyBytes []byte
+		errBodyBytes, err = io.ReadAll(io.LimitReader(res.Body, errorBodyLimit))
 		// Close without draining: what is past the limit is not read.
 		res.Body.Close()
 		if err != nil {

@@ -2419,3 +2419,19 @@ func TestFilesExportAppliedUnreported(t *testing.T) {
 func filesBool(b bool) *bool {
 	return &b
 }
+
+// TestFilesWriteEveryErrorBodyCutOff verifies that a repeatable write whose
+// every answer has its error body cut off returns the last read error once
+// the retries run out, instead of a nil response and no error.
+func TestFilesWriteEveryErrorBodyCutOff(t *testing.T) {
+	setMaxRetry(t, 2)
+	server, requests := cleanupScriptedServer(t, cleanupReply{http.StatusBadGateway, "<html>bad gat", true})
+
+	_, err := newFilesExportsTestClient(t, server.URL).SetFilesExportQuota(context.Background(), "carol", "5f2a91", 1)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("err = %v, want the read error io.ErrUnexpectedEOF", err)
+	}
+	if n := requests.Load(); n != 2 {
+		t.Errorf("the server received %d requests, want 2", n)
+	}
+}
