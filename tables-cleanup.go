@@ -154,7 +154,8 @@ var errTablesCleanupTruncated = fmt.Errorf("tables cleanup stream ended before i
 // ErrTablesCleanupOutcomeUnknown wraps the error of a delete that may have run
 // on the server: the request was sent, and AIStor's answer did not arrive in
 // full, either because none came from AIStor itself or because its stream
-// ended before the summary.
+// ended before the summary. An error event in the stream also wraps it, as the
+// delete may have removed prefixes before it.
 // The delete is not sent again; listing the warehouse shows what is left, and
 // naming those prefixes again finishes them.
 var ErrTablesCleanupOutcomeUnknown = errors.New("tables cleanup: the delete may have run")
@@ -294,7 +295,11 @@ func (adm *AdminClient) TablesCleanup(ctx context.Context, warehouse string, opt
 				return
 			}
 			if e.Error != "" {
-				yield(TablesCleanupEvent{}, errors.New(e.Error))
+				err := errors.New(e.Error)
+				if deleteRetry != nil {
+					err = fmt.Errorf("%w: %w", ErrTablesCleanupOutcomeUnknown, err)
+				}
+				yield(TablesCleanupEvent{}, err)
 				return
 			}
 			if !yield(e, nil) || e.Summary != nil {

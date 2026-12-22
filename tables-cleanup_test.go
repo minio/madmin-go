@@ -29,6 +29,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -127,19 +128,32 @@ func TestTablesCleanupDeleteSendsPrefixForTheServerToRefuse(t *testing.T) {
 }
 
 // An error the server sends after the stream started ends the iteration as
-// its final error.
+// its final error. A delete's error also wraps ErrTablesCleanupOutcomeUnknown:
+// the server may have deleted prefixes before it.
 func TestTablesCleanupStreamErrorIsTheFinalError(t *testing.T) {
-	srv, _ := sharingTestServer(t, http.StatusOK,
-		`{"candidate":{"prefix":"019/abc","class":"generated"}}`+"\n"+
-			`{"error":"cannot prove that no live table references the prefixes: table sales.t: boom"}`+"\n"+
-			`{"summary":{"warehouse":"lakehouse"}}`+"\n")
+	const msg = "cannot prove that no live table references the prefixes: table sales.t: boom"
+	for _, del := range []bool{false, true} {
+		t.Run(fmt.Sprintf("delete=%v", del), func(t *testing.T) {
+			srv, _ := sharingTestServer(t, http.StatusOK,
+				`{"candidate":{"prefix":"019/abc","class":"generated"}}`+"\n"+
+					`{"error":"`+msg+`"}`+"\n"+
+					`{"summary":{"warehouse":"lakehouse"}}`+"\n")
+			var opts TablesCleanupOptions
+			if del {
+				opts.Prefixes = []string{"019/abc"}
+			}
 
-	events, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{})
-	if err == nil || err.Error() != "cannot prove that no live table references the prefixes: table sales.t: boom" {
-		t.Fatalf("err = %v", err)
-	}
-	if len(events) != 1 || events[0].Candidate == nil {
-		t.Fatalf("events before the error = %+v", events)
+			events, err := collectTablesCleanup(t, testAdminClient(t, srv), opts)
+			if err == nil || !strings.HasSuffix(err.Error(), msg) {
+				t.Fatalf("err = %v, want the server's error", err)
+			}
+			if got := errors.Is(err, ErrTablesCleanupOutcomeUnknown); got != del {
+				t.Errorf("err = %v, outcome unknown = %v, want %v", err, got, del)
+			}
+			if len(events) != 1 || events[0].Candidate == nil {
+				t.Fatalf("events before the error = %+v", events)
+			}
+		})
 	}
 }
 
@@ -533,5 +547,20 @@ func TestTablesCleanupDeleteRetry(t *testing.T) {
 				t.Errorf("next = %v, unknown = %v; want %v, %v", got, r.unknown, tc.repeat, tc.unknown)
 			}
 		})
+	}
+}
+
+// When every attempt's error body is cut off and the hook repeats each one,
+// the last read error is returned once the retries run out.
+func TestTablesCleanupEveryErrorBodyCutOff(t *testing.T) {
+	setMaxRetry(t, 2)
+	srv, requests := cleanupScriptedServer(t, cleanupReply{http.StatusBadGateway, "<html>bad gat", true})
+
+	_, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{})
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("err = %v, want the read error io.ErrUnexpectedEOF", err)
+	}
+	if n := requests.Load(); n != 2 {
+		t.Errorf("the server received %d requests, want 2", n)
 	}
 }
