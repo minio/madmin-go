@@ -153,8 +153,8 @@ var errTablesCleanupTruncated = fmt.Errorf("tables cleanup stream ended before i
 
 // ErrTablesCleanupOutcomeUnknown wraps the error of a delete that may have run
 // on the server: the request was sent, and AIStor's answer did not arrive in
-// full, either because none came from AIStor itself or because its stream
-// ended before the summary. An error event in the stream also wraps it, as the
+// full, either because the answer may not have come from AIStor itself or
+// because its stream ended before the summary. An error event in the stream also wraps it, as the
 // delete may have removed prefixes before it.
 // The delete is not sent again; listing the warehouse shows what is left, and
 // naming those prefixes again finishes them.
@@ -175,12 +175,21 @@ func retryTablesCleanup(res *http.Response, body []byte, err error) bool {
 	return isAdminErrCodeRetryable(e.Code) || isHTTPStatusRetryable(res.StatusCode)
 }
 
+// tablesCleanupNotInitializedCode is the error AIStor answers with before it
+// routes a request, while it starts.
+const tablesCleanupNotInitializedCode = "XMinioServerNotInitialized"
+
 // tablesCleanupDeleteRetry is the retry policy of a delete. A delete changes
 // nothing before its stream starts, so an error AIStor answers with means it
-// did not run, and the request is repeated as retryTablesCleanup decides. Any
-// other attempt that was sent may have deleted prefixes, and repeating it
-// would report only what the repeat found, so it ends the call with unknown
-// set.
+// did not run. But a proxy between the client and AIStor can answer with any
+// status and body, even JSON with a code of its own, after it lost AIStor's
+// answer to a delete that ran. So an answer shows the delete did not run only
+// when no proxy sends it after forwarding the request: a 4xx, which refuses
+// the request itself, or an error code only AIStor sends before acting. Any
+// other answer, and any attempt that was sent and got none, may have deleted
+// prefixes, and repeating it would report only what the repeat found, so it
+// ends the call with unknown set. A delete is repeated only when it was not
+// sent, or AIStor was still starting.
 type tablesCleanupDeleteRetry struct {
 	unknown bool
 }
@@ -196,18 +205,18 @@ func (r *tablesCleanupDeleteRetry) next(res *http.Response, body []byte, err err
 		return false
 	}
 	var e ErrorResponse
+	_ = json.Unmarshal(body, &e)
+	// AIStor sends both of its codes with 503.
+	aistor := res.StatusCode == http.StatusServiceUnavailable
 	switch {
-	case res.StatusCode == http.StatusBadGateway, res.StatusCode == http.StatusGatewayTimeout,
-		json.Unmarshal(body, &e) != nil, e.Code == "":
-		// A proxy answers this way, also while the server runs the delete.
+	case aistor && e.Code == tablesCleanupNotInitializedCode:
+		return true
+	case aistor && e.Code == tablesCleanupBusyCode:
+	case res.StatusCode >= 400 && res.StatusCode < 500:
+	default:
 		r.unknown = true
-		return false
-	case res.StatusCode >= 500 && isAdminErrCodeRetryable(e.Code):
-		// A deadline or a failed quorum can be answered after a write.
-		r.unknown = true
-		return false
 	}
-	return retryTablesCleanup(res, body, nil)
+	return false
 }
 
 // TablesCleanup lists the prefixes of a warehouse bucket that no table,
@@ -272,6 +281,12 @@ func (adm *AdminClient) TablesCleanup(ctx context.Context, warehouse string, opt
 		// the rest of the cleanup. An error response is already in memory.
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
+			// AIStor answers a delete that runs with 200, so another success,
+			// which executeMethod returns without asking the retry hook, came
+			// from a proxy.
+			if deleteRetry != nil && resp.StatusCode < http.StatusMultipleChoices {
+				unknown = true
+			}
 			err := httpRespToErrorResponse(resp)
 			if unknown {
 				err = fmt.Errorf("%w: %w", ErrTablesCleanupOutcomeUnknown, err)
