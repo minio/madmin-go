@@ -453,8 +453,9 @@ type SRCredInfo struct {
 	APIVersion       string          `json:"apiVersion,omitempty"`
 }
 
-// SRRole - represents a role change to be replicated. An empty Role implies
-// that a role delete operation should be replicated on the peer cluster.
+// SRRole - represents a role change to be replicated. Role holds the JSON
+// encoding of a Role. An empty Role implies that a role delete operation
+// should be replicated on the peer cluster.
 type SRRole struct {
 	Name       string          `json:"name"`
 	Role       json.RawMessage `json:"role,omitempty"`
@@ -809,7 +810,7 @@ type SRIAMPolicy struct {
 	APIVersion string          `json:"apiVersion,omitempty"`
 }
 
-// SRIAMRole - represents an IAM role.
+// SRIAMRole - represents an IAM role. Role holds the JSON encoding of a Role.
 type SRIAMRole struct {
 	Role       json.RawMessage `json:"role,omitempty"`
 	UpdatedAt  time.Time       `json:"updatedAt,omitzero"`

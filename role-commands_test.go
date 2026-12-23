@@ -118,7 +118,7 @@ func TestRoleCommands(t *testing.T) {
 			}))
 			defer server.Close()
 
-			adm, err := New(strings.TrimPrefix(server.URL, "http://"), "access", "secret", false)
+			adm, err := New(mustParseHost(t, server.URL), "access", "secret", false)
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
@@ -237,6 +237,28 @@ func TestSRIAMItemRoleRoundTrip(t *testing.T) {
 				t.Fatalf("round trip of %s = %q %+v, want %+v", data, got.Type, got.Role, item.Role)
 			}
 		})
+	}
+}
+
+// TestRoleFieldWireNames pins the JSON names of the role fields added to
+// existing types, which aistor and the console read by name.
+func TestRoleFieldWireNames(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		want  string
+	}{
+		{IAMEntities{Roles: []string{"reader"}}, `{"roles":["reader"]}`},
+		{IAMErrEntities{Roles: []IAMErrEntity{{Name: "reader", Err: "bad trust policy"}}}, `{"roles":[{"name":"reader","error":"bad trust policy"}]}`},
+		{PolicyEntities{Policy: "readonly", Roles: []string{"reader"}}, `{"policy":"readonly","users":null,"groups":null,"roles":["reader"]}`},
+		{OpenIDSpecificAccessKeyInfo{RoleARN: "arn:minio:iam:::role/custom/reader"}, `{"configName":"","userID":"","userIDClaim":"","roleARN":"arn:minio:iam:::role/custom/reader"}`},
+	} {
+		data, err := json.Marshal(tc.value)
+		if err != nil {
+			t.Fatalf("marshal %T: %v", tc.value, err)
+		}
+		if string(data) != tc.want {
+			t.Fatalf("%T = %s, want %s", tc.value, data, tc.want)
+		}
 	}
 }
 
