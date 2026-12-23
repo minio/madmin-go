@@ -136,6 +136,42 @@ func TestRoleCommands(t *testing.T) {
 	}
 }
 
+func TestRoleCommandsError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"Code":"AccessDenied","Message":"Access Denied."}`)
+	}))
+	defer server.Close()
+
+	adm, err := New(mustParseHost(t, server.URL), "access", "secret", false)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	for name, call := range map[string]func() error{
+		"AddRole": func() error { return adm.AddRole(ctx, testRole()) },
+		"InfoRole": func() error {
+			_, err := adm.InfoRole(ctx, "reader")
+			return err
+		},
+		"ListRoles": func() error {
+			_, err := adm.ListRoles(ctx)
+			return err
+		},
+		"RemoveRole": func() error { return adm.RemoveRole(ctx, "reader") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := call()
+			if err == nil {
+				t.Fatal("got nil error for a 403 reply")
+			}
+			if got := ToErrorResponse(err).Code; got != "AccessDenied" {
+				t.Fatalf("Code = %q, want AccessDenied (%v)", got, err)
+			}
+		})
+	}
+}
+
 func TestRoleJSONRoundTrip(t *testing.T) {
 	dated := testRole()
 	dated.CreateDate = time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
@@ -168,18 +204,30 @@ func TestSRIAMItemRoleRoundTrip(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		role json.RawMessage
+		wire string
 	}{
-		{"upsert", json.RawMessage(`{"name":"reader"}`)},
-		{"delete", nil},
+		{
+			name: "upsert",
+			role: json.RawMessage(`{"name":"reader","policies":["readonly"]}`),
+			wire: `"role":{"name":"reader","role":{"name":"reader","policies":["readonly"]}}`,
+		},
+		{name: "delete", wire: `"role":{"name":"reader"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			item := SRIAMItem{
 				Type: SRIAMItemRole,
+				Name: "reader",
 				Role: &SRRole{Name: "reader", Role: tc.role},
 			}
 			data, err := json.Marshal(item)
 			if err != nil {
 				t.Fatalf("marshal: %v", err)
+			}
+			// Peers match on these names, so pin them literally.
+			for _, want := range []string{`"type":"role"`, tc.wire} {
+				if !strings.Contains(string(data), want) {
+					t.Fatalf("%s does not contain %s", data, want)
+				}
 			}
 			var got SRIAMItem
 			if err := json.Unmarshal(data, &got); err != nil {
@@ -192,15 +240,51 @@ func TestSRIAMItemRoleRoundTrip(t *testing.T) {
 	}
 }
 
-func TestSRStatusOptionsRoles(t *testing.T) {
-	opts := SRStatusOptions{Roles: true, Entity: GetSREntityType("role"), EntityValue: "reader"}
-	if !opts.IsEntitySet() {
-		t.Fatal("role entity is not set")
+func TestSRIAMRoleEmptyRoundTrip(t *testing.T) {
+	data, err := json.Marshal(SRIAMRole{})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
 	}
-	q := opts.getURLValues()
-	for k, want := range map[string]string{"roles": "true", "entity": "role", "entityvalue": "reader"} {
-		if got := q.Get(k); got != want {
-			t.Fatalf("%s = %q, want %q", k, got, want)
-		}
+	var got SRIAMRole
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal %s: %v", data, err)
+	}
+	if len(got.Role) != 0 {
+		t.Fatalf("round trip of %s left role %q, want empty", data, got.Role)
+	}
+}
+
+func TestSRStatusOptionsRoles(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts SRStatusOptions
+		want map[string]string
+	}{
+		{
+			name: "unset",
+			want: map[string]string{"roles": "false", "entity": "", "entityvalue": ""},
+		},
+		{
+			name: "all roles",
+			opts: SRStatusOptions{Roles: true},
+			want: map[string]string{"roles": "true", "entity": "", "entityvalue": ""},
+		},
+		{
+			name: "one role",
+			opts: SRStatusOptions{Entity: GetSREntityType("role"), EntityValue: "reader"},
+			want: map[string]string{"roles": "false", "entity": "role", "entityvalue": "reader"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, want := tc.opts.IsEntitySet(), tc.want["entity"] != ""; got != want {
+				t.Fatalf("IsEntitySet = %v, want %v", got, want)
+			}
+			q := tc.opts.getURLValues()
+			for k, want := range tc.want {
+				if got := q.Get(k); got != want {
+					t.Fatalf("%s = %q, want %q", k, got, want)
+				}
+			}
+		})
 	}
 }

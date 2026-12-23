@@ -811,7 +811,7 @@ type SRIAMPolicy struct {
 
 // SRIAMRole - represents an IAM role.
 type SRIAMRole struct {
-	Role       json.RawMessage `json:"role"`
+	Role       json.RawMessage `json:"role,omitempty"`
 	UpdatedAt  time.Time       `json:"updatedAt,omitzero"`
 	APIVersion string          `json:"apiVersion,omitempty"`
 }

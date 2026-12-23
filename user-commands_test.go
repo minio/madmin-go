@@ -301,3 +301,17 @@ func TestBucketsInfoRespEmptyList(t *testing.T) {
 		t.Errorf("Marshal = %s, want %s", b, want)
 	}
 }
+
+// TestIAMCacheAnalysisRoles checks that roles alone are entities to replicate.
+func TestIAMCacheAnalysisRoles(t *testing.T) {
+	var report IAMCacheAnalysis
+	if report.HasReplicationEntities() {
+		t.Error("empty report has replication entities")
+	}
+	if err := json.Unmarshal([]byte(`{"totalRoles":1}`), &report); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if !report.HasReplicationEntities() {
+		t.Error("report with only roles has no replication entities")
+	}
+}

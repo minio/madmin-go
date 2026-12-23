@@ -54,7 +54,8 @@ type RoleInfo struct {
 	ARN string `json:"arn,omitempty"`
 }
 
-// AddRole - creates a role, or updates the role of the same name.
+// AddRole - creates a role, or replaces the role of the same name entirely: it
+// is not a merge, so every field left zero is cleared on update.
 func (adm *AdminClient) AddRole(ctx context.Context, role Role) error {
 	content, err := json.Marshal(role)
 	if err != nil {
