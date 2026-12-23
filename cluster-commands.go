@@ -302,6 +302,7 @@ const (
 	SRIAMItemIAMUser       = "iam-user"
 	SRIAMItemExternalUser  = "external-user"
 	SRIAMItemLDAPUser      = "ldap-user"
+	SRIAMItemRole          = "role"
 )
 
 // SRSessionPolicy - represents a session policy to be replicated.
@@ -452,6 +453,14 @@ type SRCredInfo struct {
 	APIVersion       string          `json:"apiVersion,omitempty"`
 }
 
+// SRRole - represents a role change to be replicated. An empty Role implies
+// that a role delete operation should be replicated on the peer cluster.
+type SRRole struct {
+	Name       string          `json:"name"`
+	Role       json.RawMessage `json:"role,omitempty"`
+	APIVersion string          `json:"apiVersion,omitempty"`
+}
+
 // SRIAMItem - represents an IAM object that will be copied to a peer.
 type SRIAMItem struct {
 	Type string `json:"type"`
@@ -483,6 +492,9 @@ type SRIAMItem struct {
 
 	// Used when Type = SRIAMItemLDAPUser
 	LDAPUser *SRLDAPUser `json:"ldapUser"`
+
+	// Used when Type = SRIAMItemRole
+	Role *SRRole `json:"role,omitempty"`
 
 	// UpdatedAt - timestamp of last update
 	UpdatedAt  time.Time `json:"updatedAt,omitempty"`
@@ -703,6 +715,9 @@ type OpenIDProviderSettings struct {
 	RolePolicy           string
 	ClientID             string
 	HashedClientSecret   string
+	// RolesOnly is true for a provider set to roles_only=on, which has no
+	// role ARN and no default role.
+	RolesOnly bool
 }
 
 // OpenIDSettings contains OpenID configuration info of a cluster.
@@ -715,6 +730,9 @@ type OpenIDSettings struct {
 	// Info on the claim based provider (all fields are empty if not
 	// present)
 	ClaimProvider OpenIDProviderSettings
+	// Map of config name to provider info for the roles-only providers,
+	// which have no role ARN
+	RolesOnlyProviders map[string]OpenIDProviderSettings
 }
 
 // IDPSettings contains key IDentity Provider settings to validate that all
@@ -791,6 +809,13 @@ type SRIAMPolicy struct {
 	APIVersion string          `json:"apiVersion,omitempty"`
 }
 
+// SRIAMRole - represents an IAM role.
+type SRIAMRole struct {
+	Role       json.RawMessage `json:"role"`
+	UpdatedAt  time.Time       `json:"updatedAt,omitzero"`
+	APIVersion string          `json:"apiVersion,omitempty"`
+}
+
 // ILMExpiryRule - represents an ILM expiry rule
 type ILMExpiryRule struct {
 	ILMRule    string    `json:"ilm-rule"`
@@ -806,6 +831,7 @@ type SRInfo struct {
 	DeploymentID   string
 	Buckets        map[string]SRBucketInfo       // map of bucket metadata info
 	Policies       map[string]SRIAMPolicy        // map of IAM policy name to content
+	Roles          map[string]SRIAMRole          // map of IAM role name to content
 	UserPolicies   map[string]SRPolicyMapping    // map of username -> user policy mapping
 	UserInfoMap    map[string]UserInfo           // map of user name to UserInfo
 	GroupDescMap   map[string]GroupDesc          // map of group name to GroupDesc
@@ -865,6 +891,7 @@ type SRStatusInfo struct {
 	MaxUsers          int                      // maximum users seen across sites
 	MaxGroups         int                      // maximum groups seen across sites
 	MaxPolicies       int                      // maximum policies across sites
+	MaxRoles          int                      // maximum roles across sites
 	MaxILMExpiryRules int                      // maxmimum ILM Expiry rules across sites
 	Sites             map[string]PeerInfo      // deployment->sitename
 	StatsSummary      map[string]SRSiteSummary // map of deployment id -> site stat
@@ -874,6 +901,9 @@ type SRStatusInfo struct {
 	// PolicyStats map of policy to slice of deployment IDs with stats. This is populated only if there are
 	// mismatches or if a specific bucket's stats are requested
 	PolicyStats map[string]map[string]SRPolicyStatsSummary
+	// RoleStats map of role to slice of deployment IDs with stats. This is populated only if there are
+	// mismatches or if a specific role's stats are requested
+	RoleStats map[string]map[string]SRRoleStatsSummary
 	// UserStats map of user to slice of deployment IDs with stats. This is populated only if there are
 	// mismatches or if a specific bucket's stats are requested
 	UserStats map[string]map[string]SRUserStatsSummary
@@ -898,6 +928,14 @@ type SRPolicyStatsSummary struct {
 	PolicyMismatch bool
 	HasPolicy      bool
 	APIVersion     string
+}
+
+// SRRoleStatsSummary has status of role replication misses
+type SRRoleStatsSummary struct {
+	DeploymentID string
+	RoleMismatch bool
+	HasRole      bool
+	APIVersion   string
 }
 
 // SRUserStatsSummary has status of user replication misses
@@ -964,6 +1002,7 @@ type SRSiteSummary struct {
 	ReplicatedTags                int // count of buckets with tags replicated across sites
 	ReplicatedBucketPolicies      int // count of policies replicated across sites
 	ReplicatedIAMPolicies         int // count of IAM policies replicated across sites
+	ReplicatedRoles               int // count of roles replicated across sites
 	ReplicatedUsers               int // count of users replicated across sites
 	ReplicatedGroups              int // count of groups replicated across sites
 	ReplicatedLockConfig          int // count of object lock config replicated across sites
@@ -979,6 +1018,7 @@ type SRSiteSummary struct {
 	TotalTagsCount               int // total count of buckets with tags on this site
 	TotalBucketPoliciesCount     int // total count of buckets with bucket policies for this site
 	TotalIAMPoliciesCount        int // total count of IAM policies for this site
+	TotalRolesCount              int // total count of roles for this site
 	TotalLockConfigCount         int // total count of buckets with object lock config for this site
 	TotalSSEConfigCount          int // total count of buckets with SSE config
 	TotalVersioningConfigCount   int // total count of bucekts with versioning config
@@ -1013,12 +1053,16 @@ const (
 
 	// SRILMExpiryRuleEntity ILM expiry rule entity type
 	SRILMExpiryRuleEntity
+
+	// SRRoleEntity Role entity type
+	SRRoleEntity
 )
 
 // SRStatusOptions holds SR status options
 type SRStatusOptions struct {
 	Buckets        bool
 	Policies       bool
+	Roles          bool
 	Users          bool
 	Groups         bool
 	Metrics        bool
@@ -1034,7 +1078,7 @@ type SRStatusOptions struct {
 // IsEntitySet returns true if entity option is set
 func (o *SRStatusOptions) IsEntitySet() bool {
 	switch o.Entity {
-	case SRBucketEntity, SRPolicyEntity, SRUserEntity, SRGroupEntity, SRILMExpiryRuleEntity:
+	case SRBucketEntity, SRPolicyEntity, SRUserEntity, SRGroupEntity, SRILMExpiryRuleEntity, SRRoleEntity:
 		return true
 	default:
 		return false
@@ -1054,6 +1098,8 @@ func GetSREntityType(name string) SREntityType {
 		return SRPolicyEntity
 	case "ilm-expiry-rule":
 		return SRILMExpiryRuleEntity
+	case "role":
+		return SRRoleEntity
 	default:
 		return Unspecified
 	}
@@ -1063,6 +1109,7 @@ func (o *SRStatusOptions) getURLValues() url.Values {
 	urlValues := make(url.Values)
 	urlValues.Set("buckets", strconv.FormatBool(o.Buckets))
 	urlValues.Set("policies", strconv.FormatBool(o.Policies))
+	urlValues.Set("roles", strconv.FormatBool(o.Roles))
 	urlValues.Set("users", strconv.FormatBool(o.Users))
 	urlValues.Set("groups", strconv.FormatBool(o.Groups))
 	urlValues.Set("showDeleted", strconv.FormatBool(o.ShowDeleted))
@@ -1084,6 +1131,8 @@ func (o *SRStatusOptions) getURLValues() url.Values {
 			urlValues.Set("entity", "group")
 		case SRILMExpiryRuleEntity:
 			urlValues.Set("entity", "ilm-expiry-rule")
+		case SRRoleEntity:
+			urlValues.Set("entity", "role")
 		}
 	}
 	return urlValues

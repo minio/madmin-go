@@ -1203,6 +1203,8 @@ type OpenIDSpecificAccessKeyInfo struct {
 	UserIDClaim      string `json:"userIDClaim"`
 	DisplayName      string `json:"displayName,omitempty"`
 	DisplayNameClaim string `json:"displayNameClaim,omitempty"`
+	// RoleARN is set when the key came from a role session.
+	RoleARN string `json:"roleARN,omitempty"`
 }
 
 // InfoAccessKeyResp is the response body of the info access key call

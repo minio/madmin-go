@@ -50,6 +50,8 @@ type ImportIAMResult struct {
 type IAMEntities struct {
 	// List of policy names
 	Policies []string `json:"policies,omitempty"`
+	// List of role names
+	Roles []string `json:"roles,omitempty"`
 	// List of user names
 	Users []string `json:"users,omitempty"`
 	// List of group names
@@ -71,6 +73,8 @@ type IAMEntities struct {
 type IAMErrEntities struct {
 	// List of errored out policies with errors
 	Policies []IAMErrEntity `json:"policies,omitempty"`
+	// List of errored out role names
+	Roles []string `json:"roles,omitempty"`
 	// List of errored out users with errors
 	Users []IAMErrEntity `json:"users,omitempty"`
 	// List of errored out groups with errors
