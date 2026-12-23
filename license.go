@@ -31,17 +31,19 @@ import (
 // LicenseInfo is a structure containing MinIO license information.
 
 type LicenseInfo struct {
-	ID           string    `json:"ID"`           // The license ID
-	Organization string    `json:"Organization"` // Name of the organization using the license
-	Plan         string    `json:"Plan"`         // License plan. E.g. "ENTERPRISE"
-	StorageCap   uint64    `json:"StorageCap"`   // Storage capacity in TiB covered by the license
-	IssuedAt     time.Time `json:"IssuedAt"`     // Point in time when the license was issued
-	ExpiresAt    time.Time `json:"ExpiresAt"`    // Point in time when the license expires
-	Trial        bool      `json:"Trial"`        // Whether the license is on trial
-	APIKey       string    `json:"APIKey"`       // Subnet account API Key
-	Nodes        int       `json:"Nodes"`        // Node count limit (0 = unlimited; 1 = standalone)
-	Product      string    `json:"Product"`      // Product the license is scoped to (empty = any)
-	Serial       int       `json:"Serial"`       // OEM end-customer serial number
+	ID             string        `json:"ID"`             // The license ID
+	Organization   string        `json:"Organization"`   // Name of the organization using the license
+	Plan           string        `json:"Plan"`           // License plan. E.g. "ENTERPRISE"
+	StorageCap     uint64        `json:"StorageCap"`     // Storage capacity in TiB covered by the license
+	IssuedAt       time.Time     `json:"IssuedAt"`       // Point in time when the license was issued
+	ExpiresAt      time.Time     `json:"ExpiresAt"`      // Point in time when the license expires
+	Trial          bool          `json:"Trial"`          // Whether the license is on trial
+	APIKey         string        `json:"APIKey"`         // Subnet account API Key
+	GracePeriod    time.Duration `json:"GracePeriod"`    // Allowed grace period beyond ExpiresAt during which MinIO remains fully functional
+	ReadonlyPeriod time.Duration `json:"ReadonlyPeriod"` // Period after the grace period during which MinIO serves reads only
+	Nodes          int           `json:"Nodes"`          // Node count limit (0 = unlimited; 1 = standalone)
+	Product        string        `json:"Product"`        // Product the license is scoped to (empty = any)
+	Serial         int           `json:"Serial"`         // OEM end-customer serial number
 }
 
 // GetLicenseInfo - returns the license info
