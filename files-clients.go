@@ -329,10 +329,12 @@ type FilesNodeCompact struct {
 // CompactFilesExport asks AIStor Files on every node of the files grid to fold
 // each chunk of an export that holds more than one slice, without waiting for
 // its file to go quiet. export is a name or a numeric export id, sent as given.
-// It returns once every node has answered, before the folds run. A node that
-// answers that it does not serve the export is left out of Nodes. A node that
-// did not start the compaction is reported in Nodes with its Code rather than
-// failing the call, so calling again asks every node again.
+// It returns once every node has answered or the server's call to it has failed
+// or timed out, without waiting for the folds, which each node's sweeper starts
+// once that node has answered. A node that answers that it does not serve the
+// export is left out of Nodes. A node that did not start the compaction is
+// reported in Nodes with its Code rather than failing the call, so calling again
+// asks every node again.
 func (adm *AdminClient) CompactFilesExport(ctx context.Context, export string) (FilesCompactResult, error) {
 	relPath, err := filesExportPath(export, "/compact")
 	if err != nil {
