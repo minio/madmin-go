@@ -30,10 +30,20 @@ import (
 const MaxRules = 1000
 
 // Rule grants Access to the clients it names. On the wire it is
-// {"clients": [...], "accessType": "rw"}.
+// {"clients": [...], "accessType": "rw"}, with "sec": [...] and "xprtsec"
+// when the rule sets them.
 type Rule struct {
 	Clients []Client
 	Access  Access
+
+	// Sec is the security flavors the clients may use, in the order offered.
+	// Empty leaves the choice to the export: the flavors in its Sec, or sys
+	// alone when it has none.
+	Sec []Flavor
+
+	// XprtSec is the transport security the clients must use. Empty requires
+	// none.
+	XprtSec XprtSec
 
 	// extra holds the members of a rule decoded from a reply that this
 	// version does not know, as they were sent, so encoding the rule sends
@@ -42,17 +52,26 @@ type Rule struct {
 }
 
 // Equal reports whether r and o name the same clients, in the same order,
-// grant the same access, and carry the same members this version does not
-// know.
+// grant the same access, admit the same security flavors in the same order,
+// require the same transport security, and carry the same members this
+// version does not know.
 func (r Rule) Equal(o Rule) bool {
 	return r.Access == o.Access && slices.Equal(r.Clients, o.Clients) &&
+		slices.Equal(r.Sec, o.Sec) && r.XprtSec == o.XprtSec &&
 		maps.EqualFunc(r.extra, o.extra, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
 }
 
-// check is the per-rule check: at least one client, none of them zero, and an
-// access type. Whether a client appears twice is a check on a whole list, made
-// by NewRules. A value this version does not know passes, since only a reply
-// carries one, and AIStor checks it.
+// HasSecurity reports whether r sets a security flavor or a transport
+// security.
+func (r Rule) HasSecurity() bool {
+	return len(r.Sec) > 0 || r.XprtSec != ""
+}
+
+// check is the per-rule check: at least one client, none of them zero, an
+// access type, and no security flavor empty or named twice. Whether a client
+// appears twice is a check on a whole list, made by NewRules. A value this
+// version does not know passes, since only a reply carries one, and AIStor
+// checks it.
 func (r Rule) check() error {
 	if len(r.Clients) == 0 {
 		return errors.New("a rule names at least one client")
@@ -63,12 +82,12 @@ func (r Rule) check() error {
 	if r.Access == "" {
 		return errors.New("a rule needs an access type")
 	}
-	return nil
+	return checkSec(r.Sec)
 }
 
 // checkKnown refuses a rule carrying a value this version does not know: an
-// Unrecognized client, an access type other than RW, RO and None, or an
-// unknown member.
+// Unrecognized client, an access type other than RW, RO and None, a security
+// flavor or transport security it does not know, or an unknown member.
 func (r Rule) checkKnown() error {
 	var errs []error
 	for _, c := range r.Clients {
@@ -78,6 +97,14 @@ func (r Rule) checkKnown() error {
 	}
 	if !r.Access.Known() {
 		errs = append(errs, fmt.Errorf("access type %q is one this version does not know", string(r.Access)))
+	}
+	for _, f := range r.Sec {
+		if !f.Known() {
+			errs = append(errs, fmt.Errorf("security flavor %q is one this version does not know", string(f)))
+		}
+	}
+	if r.XprtSec != "" && !r.XprtSec.Known() {
+		errs = append(errs, fmt.Errorf("transport security %q is one this version does not know", string(r.XprtSec)))
 	}
 	for _, k := range slices.Sorted(maps.Keys(r.extra)) {
 		errs = append(errs, fmt.Errorf("member %q is one this version does not know", k))
@@ -89,13 +116,20 @@ func (r Rule) checkKnown() error {
 type ruleJSON struct {
 	Clients    []Client `json:"clients"`
 	AccessType Access   `json:"accessType"`
+	Sec        []Flavor `json:"sec,omitempty"`
+	XprtSec    XprtSec  `json:"xprtsec,omitempty"`
 }
 
 // The members of a rule this version knows.
 const (
 	clientsMember    = "clients"
 	accessTypeMember = "accessType"
+	secMember        = "sec"
+	xprtSecMember    = "xprtsec"
 )
+
+// ruleShape is how a decode error spells a rule.
+const ruleShape = `{"clients": [...], "accessType": ..., "sec": [...], "xprtsec": ...}`
 
 // MarshalJSON encodes the rule with each client in its normalized form, and
 // with every member it was decoded with that this version does not know. A
@@ -105,14 +139,20 @@ func (r Rule) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	if len(r.extra) == 0 {
-		return json.Marshal(ruleJSON{Clients: r.Clients, AccessType: r.Access})
+		return json.Marshal(ruleJSON{Clients: r.Clients, AccessType: r.Access, Sec: r.Sec, XprtSec: r.XprtSec})
 	}
-	members := make(map[string]any, len(r.extra)+2)
+	members := make(map[string]any, len(r.extra)+4)
 	for k, v := range r.extra {
 		members[k] = v
 	}
 	members[clientsMember] = r.Clients
 	members[accessTypeMember] = r.Access
+	if len(r.Sec) > 0 {
+		members[secMember] = r.Sec
+	}
+	if r.XprtSec != "" {
+		members[xprtSecMember] = r.XprtSec
+	}
 	return json.Marshal(members)
 }
 
@@ -120,24 +160,25 @@ func (r Rule) MarshalJSON() ([]byte, error) {
 // or an access type, or whose members are not of their JSON types, and reports
 // every such error. It refuses no value for being one this version does not
 // know: a newer server may send one, and an export holding it must stay
-// readable. An access type it does not know is kept as it is, a client
-// specification ParseClient refuses is kept as an Unrecognized Client, and an
-// unknown member is kept with the rule. Encoding the rule sends each back
-// unchanged.
+// readable. An access type, security flavor or transport security it does not
+// know is kept as it is, a client specification ParseClient refuses is kept as
+// an Unrecognized Client, and an unknown member is kept with the rule.
+// Encoding the rule sends each back unchanged.
 //
-// Rules.UnmarshalJSON refuses all three, since a Rules is a policy about to be
-// sent.
+// Rules.UnmarshalJSON refuses all of these, since a Rules is a policy about to
+// be sent.
 func (r *Rule) UnmarshalJSON(b []byte) error {
 	return r.decode(b, false)
 }
 
 // decode decodes one rule as UnmarshalJSON does. strict refuses a value this
 // version does not know: a client specification ParseClient refuses, an access
-// type ParseAccess refuses, and an unknown member.
+// type ParseAccess refuses, a flavor ParseFlavor refuses, a transport security
+// ParseXprtSec refuses, and an unknown member.
 func (r *Rule) decode(b []byte, strict bool) error {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(b, &members); err != nil {
-		return fmt.Errorf("a rule is {\"clients\": [...], \"accessType\": ...}: %w", err)
+		return fmt.Errorf("a rule is %s: %w", ruleShape, err)
 	}
 
 	var errs []error
@@ -182,16 +223,55 @@ func (r *Rule) decode(b []byte, strict bool) error {
 	}
 	delete(members, accessTypeMember)
 
+	var sec []Flavor
+	if v, ok := members[secMember]; ok {
+		var raw []string
+		if err := json.Unmarshal(v, &raw); err != nil {
+			errs = append(errs, fmt.Errorf("a rule's sec is an array of strings: %w", err))
+		}
+		for _, s := range raw {
+			f, err := ParseFlavor(s)
+			switch {
+			case err == nil:
+			case strict:
+				errs = append(errs, err)
+				continue
+			default:
+				f = Flavor(s)
+			}
+			sec = append(sec, f)
+		}
+		if err := checkSec(sec); err != nil {
+			errs = append(errs, err)
+		}
+		delete(members, secMember)
+	}
+
+	var xprt XprtSec
+	if v, ok := members[xprtSecMember]; ok {
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil || s == "" {
+			errs = append(errs, errors.New("a rule's xprtsec is a non-empty string"))
+		} else if x, err := ParseXprtSec(s); err == nil {
+			xprt = x
+		} else if strict {
+			errs = append(errs, err)
+		} else {
+			xprt = XprtSec(s)
+		}
+		delete(members, xprtSecMember)
+	}
+
 	if strict {
 		for _, k := range slices.Sorted(maps.Keys(members)) {
-			errs = append(errs, fmt.Errorf("unknown member %q; a rule is {\"clients\": [...], \"accessType\": ...}", k))
+			errs = append(errs, fmt.Errorf("unknown member %q; a rule is %s", k, ruleShape))
 		}
 	}
 
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
-	*r = Rule{Clients: clients, Access: access}
+	*r = Rule{Clients: clients, Access: access, Sec: sec, XprtSec: xprt}
 	if len(members) > 0 {
 		r.extra = members
 	}
@@ -338,14 +418,18 @@ func flatten(err error) []error {
 	return out
 }
 
-// cloneRules copies rules, and each rule's client list and unknown members.
+// cloneRules copies rules, and each rule's client list, security flavors and
+// unknown members.
 func cloneRules(rules []Rule) []Rule {
 	if rules == nil {
 		return nil
 	}
 	out := make([]Rule, len(rules))
 	for i, rule := range rules {
-		out[i] = Rule{Clients: slices.Clone(rule.Clients), Access: rule.Access, extra: maps.Clone(rule.extra)}
+		out[i] = Rule{
+			Clients: slices.Clone(rule.Clients), Access: rule.Access,
+			Sec: slices.Clone(rule.Sec), XprtSec: rule.XprtSec, extra: maps.Clone(rule.extra),
+		}
 	}
 	return out
 }

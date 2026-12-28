@@ -550,7 +550,7 @@ type FilesAccessRule = filesaccess.Rule
 // FilesExport is one export: its configuration, with Status for where it is
 // running and UsedBytes for how full it is. GetFilesExport fills every field,
 // and a ListFilesExports entry may leave the configuration-only fields
-// AccessType, Squash, AccessRules, RootDirUID, RootDirGID, RootDirMode,
+// AccessType, Squash, Sec, AccessRules, RootDirUID, RootDirGID, RootDirMode,
 // AnonUID and AnonGID empty.
 type FilesExport struct {
 	// Name is the export's key in this API. It is never all digits.
@@ -600,8 +600,18 @@ type FilesExport struct {
 
 	Squash FilesSquash `json:"squash,omitempty"`
 
+	// Sec is the security flavors the export accepts from a client whose
+	// access rule names none, and from every client of an export with no
+	// rules. It never changes. Empty is AUTH_SYS alone.
+	Sec []filesaccess.Flavor `json:"sec,omitempty"`
+
 	// QuotaBytes is the byte limit. Zero is unlimited.
 	QuotaBytes uint64 `json:"quotaBytes"`
+
+	// Warnings are notes about the export's security the server returns, such
+	// as a Kerberos flavor with no keytab stored, or how Kerberos principals
+	// map to uids. Only AddFilesExport sets it.
+	Warnings []string `json:"warnings,omitempty"`
 
 	// RootDirUID, RootDirGID and RootDirMode are the export root's owner and
 	// permission bits given at add. They never change, but they are not the
@@ -835,6 +845,11 @@ type FilesExportSpec struct {
 	// Squash defaults to FilesSquashRoot.
 	Squash FilesSquash `json:"squash,omitempty"`
 
+	// Sec is the security flavors the export accepts from a client whose
+	// access rule names none, and from every client of an export with no
+	// rules. It cannot change. Empty, the default, is AUTH_SYS alone.
+	Sec []filesaccess.Flavor `json:"sec,omitempty"`
+
 	// QuotaBytes is the byte limit. Zero, the default, is unlimited.
 	QuotaBytes uint64 `json:"quotaBytes,omitempty"`
 
@@ -903,6 +918,13 @@ type FilesAccessChange struct {
 
 	PreviousRuleCount int `json:"previousRuleCount"`
 	RuleCount         int `json:"ruleCount"`
+
+	// Warnings are notes about the rules' security the server returns, such
+	// as a Kerberos flavor with no keytab stored, a TLS requirement the node
+	// cannot serve until AIStor Files restarts, or how Kerberos principals map
+	// to uids. A change with Reconciled set is built from a read and carries
+	// none.
+	Warnings []string `json:"warnings,omitempty"`
 
 	// Reconciled is set by the client, not the server, when the reply of an
 	// attempt that applied the change was lost, and a read of the export
