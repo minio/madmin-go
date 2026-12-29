@@ -238,13 +238,17 @@ func parseLine(text string, line int, seen map[Client]int, fail func(string, ...
 	const want = "want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE"
 	n := len(fields)
 	var squashField string
-	if n > 2 && strings.HasPrefix(fields[n-1], squashPrefix) {
+	if n > 1 && strings.HasPrefix(fields[n-1], squashPrefix) {
 		squashField, fields = fields[n-1], fields[:n-1]
 	}
 	switch len(fields) {
 	case 0:
 		return Rule{}, false
 	case 1:
+		if squashField != "" {
+			fail(want+"; found no ACCESS before %q", squashField)
+			return Rule{}, false
+		}
 		fail(want+"; found only %q", fields[0])
 		return Rule{}, false
 	case 2:

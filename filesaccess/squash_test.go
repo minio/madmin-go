@@ -92,7 +92,8 @@ func TestParseSquashErrors(t *testing.T) {
 		"d.example.com    none    squash=all\n" + // 4
 		"e.example.com    rw    squash=root    krb5\n" + // 5
 		"f.example.com    squash=root\n" + // 6
-		"g.example.com, h.example.com    rw    squash=root\n" // 7
+		"g.example.com, h.example.com    rw    squash=root\n" + // 7
+		"i.example.com    rw    sys extra    squash=root\n" // 8
 	_, err := Parse(strings.NewReader(file), "rules.txt")
 	var errs LineErrors
 	if !errors.As(err, &errs) {
@@ -104,8 +105,9 @@ func TestParseSquashErrors(t *testing.T) {
 		`rules.txt:3: "ALL" is not a squash mode; want root, none or all`,
 		`rules.txt:4: a rule with access none takes no squash, since its clients cannot mount the export`,
 		`rules.txt:5: want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE; found 4 fields (client specifications, and SECURITY words, are joined by commas, with no spaces, and squash=MODE comes last)`,
-		`rules.txt:6: "squash=root" is not an access type; want rw, ro or none`,
+		`rules.txt:6: want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE; found no ACCESS before "squash=root"`,
 		`rules.txt:7: want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE; found 4 fields with ACCESS third (client specifications are joined by commas, with no spaces)`,
+		`rules.txt:8: want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE; found 5 fields (client specifications, and SECURITY words, are joined by commas, with no spaces, and squash=MODE comes last)`,
 	}
 	if got := strings.Split(err.Error(), "\n"); !slices.Equal(got, want) {
 		t.Fatalf("Parse errors:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
