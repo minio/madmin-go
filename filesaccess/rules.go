@@ -74,9 +74,9 @@ func (r Rule) HasSecurity() bool {
 
 // check is the per-rule check: at least one client, none of them zero, an
 // access type, no security flavor empty or named twice, and no squash with
-// access none. Whether a client appears twice is a check on a whole list, made by NewRules. A value this
-// version does not know passes, since only a reply carries one, and AIStor
-// checks it.
+// access none. Whether a client appears twice is a check on a whole list, made
+// by NewRules. A value this version does not know passes, since only a reply
+// carries one, and AIStor checks it.
 func (r Rule) check() error {
 	if len(r.Clients) == 0 {
 		return errors.New("a rule names at least one client")
