@@ -52,6 +52,11 @@ type TablesCleanupCandidate struct {
 	Objects      int64     `json:"objects"`
 	Size         int64     `json:"size"`
 	LastModified time.Time `json:"lastModified"`
+
+	// WrittenAfterTombstone is set when a tombstoned prefix holds objects
+	// modified after its tombstone's deletedAt: another catalog may still
+	// write there.
+	WrittenAfterTombstone bool `json:"writtenAfterTombstone,omitempty"`
 }
 
 // TablesCleanupSkipped is a prefix the cleanup left alone, and why.
