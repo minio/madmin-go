@@ -47,7 +47,7 @@ type Rule struct {
 
 	// Squash says which of the clients' users act as the export's anonymous
 	// user. Empty leaves it to the export's own squash. A rule whose Access is
-	// None sets none.
+	// None may not set a Squash.
 	Squash Squash
 
 	// extra holds the members of a rule decoded from a reply that this
@@ -174,13 +174,14 @@ func (r Rule) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON decodes one rule of a reply. It refuses a rule without clients
-// or an access type, or whose members are not of their JSON types, and reports
-// every such error. It refuses no value for being one this version does not
-// know: a newer server may send one, and an export holding it must stay
-// readable. An access type, security flavor, transport security or squash mode
-// it does not know is kept as it is, a client specification ParseClient refuses is kept as
-// an Unrecognized Client, and an unknown member is kept with the rule.
-// Encoding the rule sends each back unchanged.
+// or an access type, with a squash and access none, or whose members are not of
+// their JSON types, and reports every such error. It refuses no value for being
+// one this version does not know: a newer server may send one, and an export
+// holding it must stay readable. An access type, security flavor, transport
+// security or squash mode it does not know is kept as it is, a client
+// specification ParseClient refuses is kept as an Unrecognized Client, and an
+// unknown member is kept with the rule. Encoding the rule sends each back
+// unchanged.
 //
 // Rules.UnmarshalJSON refuses all of these, since a Rules is a policy about to
 // be sent.
@@ -192,7 +193,7 @@ func (r *Rule) UnmarshalJSON(b []byte) error {
 // version does not know: a client specification ParseClient refuses, an access
 // type ParseAccess refuses, a flavor ParseFlavor refuses, a transport security
 // ParseXprtSec refuses, a squash mode ParseSquash refuses, and an unknown
-// member. It also refuses a squash with access none.
+// member.
 func (r *Rule) decode(b []byte, strict bool) error {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(b, &members); err != nil {
@@ -294,10 +295,8 @@ func (r *Rule) decode(b []byte, strict bool) error {
 		}
 		delete(members, squashMember)
 	}
-	if strict {
-		if err := checkSquash(access, squash); err != nil {
-			errs = append(errs, err)
-		}
+	if err := checkSquash(access, squash); err != nil {
+		errs = append(errs, err)
 	}
 
 	if strict {

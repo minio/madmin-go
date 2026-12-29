@@ -236,8 +236,9 @@ func parseLine(text string, line int, seen map[Client]int, fail func(string, ...
 	}
 	fields := strings.FieldsFunc(text, func(r rune) bool { return r == ' ' || r == '\t' })
 	const want = "want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE"
+	n := len(fields)
 	var squashField string
-	if n := len(fields); n > 2 && strings.HasPrefix(fields[n-1], squashPrefix) {
+	if n > 2 && strings.HasPrefix(fields[n-1], squashPrefix) {
 		squashField, fields = fields[n-1], fields[:n-1]
 	}
 	switch len(fields) {
@@ -251,12 +252,12 @@ func parseLine(text string, line int, seen map[Client]int, fail func(string, ...
 		// "a, b rw" splits the client list: ACCESS comes third, not second.
 		if _, err := ParseAccess(fields[1]); err != nil {
 			if _, err := ParseAccess(fields[2]); err == nil {
-				fail(want+"; found %d fields with ACCESS third (client specifications are joined by commas, with no spaces)", len(fields))
+				fail(want+"; found %d fields with ACCESS third (client specifications are joined by commas, with no spaces)", n)
 				return Rule{}, false
 			}
 		}
 	default:
-		fail(want+"; found %d fields (client specifications, and SECURITY words, are joined by commas, with no spaces)", len(fields))
+		fail(want+"; found %d fields (client specifications, and SECURITY words, are joined by commas, with no spaces, and squash=MODE comes last)", n)
 		return Rule{}, false
 	}
 

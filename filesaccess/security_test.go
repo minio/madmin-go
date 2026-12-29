@@ -70,7 +70,7 @@ func TestParseSecurityErrors(t *testing.T) {
 		`rules.txt:3: transport security "mtls" follows "tls"; a rule requires at most one`,
 		`rules.txt:4: "" is neither a security flavor (sys, krb5, krb5i, krb5p) nor a transport security (tls, mtls)`,
 		`rules.txt:5: "KRB5" is neither a security flavor (sys, krb5, krb5i, krb5p) nor a transport security (tls, mtls)`,
-		`rules.txt:6: want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE; found 4 fields (client specifications, and SECURITY words, are joined by commas, with no spaces)`,
+		`rules.txt:6: want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE; found 4 fields (client specifications, and SECURITY words, are joined by commas, with no spaces, and squash=MODE comes last)`,
 		`rules.txt:7: "b.example.com" is not an access type; want rw, ro or none`,
 	}
 	got := strings.Split(err.Error(), "\n")

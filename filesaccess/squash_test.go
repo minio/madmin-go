@@ -69,6 +69,22 @@ func TestSquashRulesFile(t *testing.T) {
 	}
 }
 
+// TestFormatSquashWithoutSecurity checks that a list with no security has no
+// empty SECURITY column.
+func TestFormatSquashWithoutSecurity(t *testing.T) {
+	var b bytes.Buffer
+	if err := Format(&b, "", []Rule{
+		{Clients: mustClients(t, "10.1.0.10"), Access: RW, Squash: SquashNone},
+		{Clients: mustClients(t, "*"), Access: RW},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const want = "10.1.0.10    rw    squash=none\n*            rw\n"
+	if b.String() != want {
+		t.Fatalf("Format =\n%s\nwant:\n%s", b.String(), want)
+	}
+}
+
 func TestParseSquashErrors(t *testing.T) {
 	const file = "a.example.com    rw    squash=nobody\n" + // 1
 		"b.example.com    rw    squash=\n" + // 2
@@ -87,9 +103,9 @@ func TestParseSquashErrors(t *testing.T) {
 		`rules.txt:2: "" is not a squash mode; want root, none or all`,
 		`rules.txt:3: "ALL" is not a squash mode; want root, none or all`,
 		`rules.txt:4: a rule with access none takes no squash, since its clients cannot mount the export`,
-		`rules.txt:5: want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE; found 4 fields (client specifications, and SECURITY words, are joined by commas, with no spaces)`,
+		`rules.txt:5: want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE; found 4 fields (client specifications, and SECURITY words, are joined by commas, with no spaces, and squash=MODE comes last)`,
 		`rules.txt:6: "squash=root" is not an access type; want rw, ro or none`,
-		`rules.txt:7: want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE; found 3 fields with ACCESS third (client specifications are joined by commas, with no spaces)`,
+		`rules.txt:7: want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE; found 4 fields with ACCESS third (client specifications are joined by commas, with no spaces)`,
 	}
 	if got := strings.Split(err.Error(), "\n"); !slices.Equal(got, want) {
 		t.Fatalf("Parse errors:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -167,7 +183,13 @@ func TestRuleJSONKeepsUnknownSquash(t *testing.T) {
 	}
 }
 
-func TestNewRulesRefusesSquashWithAccessNone(t *testing.T) {
+// TestSquashWithAccessNoneRefused checks that a reply's rule with both is
+// refused as it is read, as every write of it would be.
+func TestSquashWithAccessNoneRefused(t *testing.T) {
+	var rule Rule
+	if err := json.Unmarshal([]byte(`{"clients":["*"],"accessType":"none","squash":"root"}`), &rule); err == nil {
+		t.Fatal("a rule with access none and a squash decoded")
+	}
 	if _, err := NewRules([]Rule{{Clients: mustClients(t, "*"), Access: None, Squash: SquashRoot}}); err == nil {
 		t.Fatal("NewRules accepted a squash with access none")
 	}

@@ -598,8 +598,8 @@ type FilesExport struct {
 	// AccessType is the default access for an export with no access rules.
 	AccessType FilesAccessType `json:"accessType,omitempty"`
 
-	// Squash applies to a client whose access rule sets none, and to every
-	// client of an export with no rules.
+	// Squash applies to a client whose access rule sets no Squash, and to
+	// every client of an export with no rules.
 	Squash FilesSquash `json:"squash,omitempty"`
 
 	// Sec is the security flavors the export accepts from a client whose
@@ -845,7 +845,7 @@ type FilesExportSpec struct {
 	AccessType FilesAccessType `json:"accessType,omitempty"`
 
 	// Squash defaults to FilesSquashRoot. It applies to a client whose access
-	// rule sets none, and to every client of an export with no rules.
+	// rule sets no Squash, and to every client of an export with no rules.
 	Squash FilesSquash `json:"squash,omitempty"`
 
 	// Sec is the security flavors the export accepts from a client whose
