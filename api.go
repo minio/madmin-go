@@ -234,6 +234,8 @@ type requestData struct {
 	// is given as a *requestNotSentError. A refused connection ends the call
 	// before the hook is asked. A transport error from an attempt the context
 	// ended is given to the hook, and the call then ends whatever it answers.
+	// A request with a hook takes a redirect as its answer, and falls back to
+	// the older admin API version on a 426 only when the hook repeats it.
 	retry func(res *http.Response, body []byte, err error) bool
 }
 
@@ -452,6 +454,13 @@ func (adm AdminClient) executeMethod(ctx context.Context, method string, reqData
 		}
 	}()
 
+	// Following a redirect would send the request again without the hook.
+	if reqData.retry != nil {
+		client := *adm.httpClient
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		adm.httpClient = &client
+	}
+
 	// Create cancel context to control 'newRetryTimer' go routine.
 	retryCtx, cancel := context.WithCancel(ctx)
 
@@ -510,12 +519,10 @@ func (adm AdminClient) executeMethod(ctx context.Context, method string, reqData
 		// Only a path that starts with the current version is rewritten, and
 		// only when an older version exists. Any other path gets the 426 as its
 		// error. The body stays readable, because this can be the last attempt,
-		// and the caller then decodes the 426 error from it.
-		// A request whose retry hook may refuse a repeat is not sent again
-		// when its body is streamed: contentReader has been read.
-		resendable := reqData.contentReader == nil || reqData.retry == nil
-		if res.StatusCode == http.StatusUpgradeRequired && adminAPIPrefix != adminAPIOldPrefix && resendable {
-			if rest, ok := strings.CutPrefix(reqData.relPath, adminAPIPrefix); ok {
+		// and the caller then decodes the 426 error from it. A request with a
+		// retry hook is rewritten only when the hook repeats it, below.
+		if res.StatusCode == http.StatusUpgradeRequired && reqData.retry == nil {
+			if rest, ok := olderAdminAPIPath(reqData.relPath); ok {
 				body, _ := io.ReadAll(io.LimitReader(res.Body, errorBodyLimit))
 				// Close without draining: what is past the limit is not read.
 				res.Body.Close()
@@ -546,6 +553,9 @@ func (adm AdminClient) executeMethod(ctx context.Context, method string, reqData
 
 		if reqData.retry != nil {
 			if reqData.retry(res, errBodyBytes, nil) {
+				if rest, ok := olderAdminAPIPath(reqData.relPath); ok && res.StatusCode == http.StatusUpgradeRequired {
+					reqData.relPath = adminAPIOldPrefix + rest
+				}
 				continue
 			}
 			break
@@ -577,6 +587,15 @@ func (adm AdminClient) executeMethod(ctx context.Context, method string, reqData
 	}
 
 	return res, err
+}
+
+// olderAdminAPIPath returns the rest of relPath after the current admin API
+// version, when it starts with that version and an older version exists.
+func olderAdminAPIPath(relPath string) (string, bool) {
+	if adminAPIPrefix == adminAPIOldPrefix {
+		return "", false
+	}
+	return strings.CutPrefix(relPath, adminAPIPrefix)
 }
 
 // set User agent.

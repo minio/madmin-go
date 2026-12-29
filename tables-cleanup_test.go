@@ -30,6 +30,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -173,22 +174,33 @@ func TestTablesCleanupErrorResponse(t *testing.T) {
 }
 
 // A busy warehouse is returned at once rather than retried: another delete can
-// hold it for longer than the retries last.
+// hold it for longer than the retries last. A delete AIStor answers busy did
+// not run.
 func TestTablesCleanupBusyIsNotRetried(t *testing.T) {
-	setMaxRetry(t, 2)
-	srv, attempts := countingServer(t, http.StatusServiceUnavailable,
-		`{"Code":"XMinioTablesCleanupBusy","Message":"another cleanup or a registration holds this warehouse; retry the request"}`)
+	for _, del := range []bool{false, true} {
+		t.Run(fmt.Sprintf("delete=%v", del), func(t *testing.T) {
+			setMaxRetry(t, 2)
+			srv, attempts := cleanupScriptedServer(t, aistorReply(http.StatusServiceUnavailable, tablesCleanupBusyCode))
+			var opts TablesCleanupOptions
+			if del {
+				opts.Prefixes = []string{"019/abc"}
+			}
 
-	start := time.Now()
-	_, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{Prefixes: []string{"019/abc"}})
-	if e := ToErrorResponse(err); e.Code != tablesCleanupBusyCode {
-		t.Fatalf("err = %v, want %s", err, tablesCleanupBusyCode)
-	}
-	if n := attempts.Load(); n != 1 {
-		t.Errorf("the server received %d requests, want 1", n)
-	}
-	if elapsed := time.Since(start); elapsed >= DefaultRetryUnit {
-		t.Errorf("took %v, want no backoff", elapsed)
+			start := time.Now()
+			_, err := collectTablesCleanup(t, testAdminClient(t, srv), opts)
+			if e := ToErrorResponse(err); e.Code != tablesCleanupBusyCode {
+				t.Fatalf("err = %v, want %s", err, tablesCleanupBusyCode)
+			}
+			if errors.Is(err, ErrTablesCleanupOutcomeUnknown) {
+				t.Errorf("err = %v, want a known outcome", err)
+			}
+			if n := attempts.Load(); n != 1 {
+				t.Errorf("the server received %d requests, want 1", n)
+			}
+			if elapsed := time.Since(start); elapsed >= DefaultRetryUnit {
+				t.Errorf("took %v, want no backoff", elapsed)
+			}
+		})
 	}
 }
 
@@ -371,10 +383,22 @@ func TestRetryTablesCleanup(t *testing.T) {
 
 // cleanupReply is one answer of cleanupScriptedServer. A zero status closes
 // the connection without an answer, and cut closes it partway through body.
+// A nonempty id is sent as the X-Amz-Request-Id header.
 type cleanupReply struct {
 	status int
 	body   string
 	cut    bool
+	id     string
+}
+
+// cleanupRequestID is the request id AIStor answers with in these tests.
+const cleanupRequestID = "18A2F6D3C1B0E4A7"
+
+// aistorReply is the error AIStor answers with before a delete runs: a JSON
+// body carrying code and the request id it also sends as a header.
+func aistorReply(status int, code string) cleanupReply {
+	body := `{"Code":"` + code + `","Message":"refused","RequestId":"` + cleanupRequestID + `","HostId":"dd9025bab4ad464b"}`
+	return cleanupReply{status: status, body: body, id: cleanupRequestID}
 }
 
 // cleanupScriptedServer answers the nth request with replies[n], and every
@@ -398,6 +422,9 @@ func cleanupScriptedServer(t *testing.T, replies ...cleanupReply) (*httptest.Ser
 			conn.Close()
 			return
 		}
+		if reply.id != "" {
+			w.Header().Set("X-Amz-Request-Id", reply.id)
+		}
 		w.WriteHeader(reply.status)
 		io.WriteString(w, reply.body)
 	}))
@@ -408,36 +435,61 @@ func cleanupScriptedServer(t *testing.T, replies ...cleanupReply) (*httptest.Ser
 const cleanupDoneStream = `{"summary":{"warehouse":"lakehouse"}}` + "\n"
 
 // A delete is sent again only after AIStor answered that it was still
-// starting. Any answer a proxy could have sent after losing AIStor's, even JSON
-// with a code, ends the call with ErrTablesCleanupOutcomeUnknown, so the caller
-// does not take a repeat's summary for the first attempt's. A 4xx refused the
-// request itself, so it ends the call with its own error.
+// starting. An answer is AIStor's only when its body carries a code and the
+// request id of its X-Amz-Request-Id header: AIStor's 4xx and busy answers
+// end the call with their own error. Any other answer, which a proxy could
+// have sent after losing AIStor's, ends the call with the answer wrapped in
+// ErrTablesCleanupOutcomeUnknown, so the caller does not take a repeat's
+// summary for the first attempt's and knows to list the warehouse.
 func TestTablesCleanupDeleteIsNotRepeatedWhenItMayHaveRun(t *testing.T) {
+	const otherID = "18A2F6D3C1B0FFFF"
+	withID := func(r cleanupReply, id string) cleanupReply { r.id = id; return r }
 	for _, tc := range []struct {
 		name     string
 		first    cleanupReply
 		requests int32
 		unknown  bool
+		code     string // the code the returned ErrorResponse keeps, if any
 	}{
-		{"dropped connection", cleanupReply{}, 1, true},
-		{"proxy 502", cleanupReply{http.StatusBadGateway, "<html>bad gateway</html>", false}, 1, true},
-		{"proxy 504", cleanupReply{http.StatusGatewayTimeout, `{"Code":"GatewayTimeout"}`, false}, 1, true},
-		{"503 without a code", cleanupReply{http.StatusServiceUnavailable, "upstream unavailable", false}, 1, true},
-		{"503 JSON without a code", cleanupReply{http.StatusServiceUnavailable, `{"message":"no healthy upstream"}`, false}, 1, true},
-		{"5xx SlowDown", cleanupReply{http.StatusServiceUnavailable, `{"Code":"SlowDown"}`, false}, 1, true},
-		{"gateway 503 with its own code", cleanupReply{http.StatusServiceUnavailable, `{"code":"ServiceUnavailable","message":"upstream connection lost"}`, false}, 1, true},
-		{"500 with a code", cleanupReply{http.StatusInternalServerError, `{"Code":"InternalError"}`, false}, 1, true},
-		{"not initialized behind a 502", cleanupReply{http.StatusBadGateway, `{"Code":"XMinioServerNotInitialized"}`, false}, 1, true},
-		{"success other than 200", cleanupReply{http.StatusNoContent, "", false}, 1, true},
-		{"server not initialized", cleanupReply{http.StatusServiceUnavailable, `{"Code":"XMinioServerNotInitialized"}`, false}, 2, false},
-		{"4xx SlowDown", cleanupReply{http.StatusTooManyRequests, `{"Code":"SlowDown"}`, false}, 1, false},
-		{"request timeout", cleanupReply{http.StatusRequestTimeout, `{"Code":"RequestTimeout"}`, false}, 1, false},
-		{"busy", cleanupReply{http.StatusServiceUnavailable, `{"Code":"XMinioTablesCleanupBusy"}`, false}, 1, false},
-		{"refused", cleanupReply{http.StatusBadRequest, `{"Code":"XMinioAdminInvalidRequest"}`, false}, 1, false},
+		// Answers AIStor proves it sent.
+		{"aistor 400", aistorReply(http.StatusBadRequest, "XMinioAdminInvalidRequest"), 1, false, "XMinioAdminInvalidRequest"},
+		{"aistor 403", aistorReply(http.StatusForbidden, "AccessDenied"), 1, false, "AccessDenied"},
+		{"aistor 408", aistorReply(http.StatusRequestTimeout, "RequestTimeout"), 1, false, "RequestTimeout"},
+		{"aistor 409", aistorReply(http.StatusConflict, "XMinioTablesCleanupUnverifiable"), 1, false, "XMinioTablesCleanupUnverifiable"},
+		{"aistor 426", aistorReply(http.StatusUpgradeRequired, "XMinioAdminVersionMismatch"), 1, false, "XMinioAdminVersionMismatch"},
+		{"aistor XML 403", cleanupReply{http.StatusForbidden, `<?xml version="1.0" encoding="UTF-8"?>` + "\n" + `<Error><Code>RequestTimeTooSkewed</Code><Message>skewed</Message><RequestId>` + cleanupRequestID + `</RequestId></Error>`, false, cleanupRequestID}, 1, false, "RequestTimeTooSkewed"},
+		{"aistor busy", aistorReply(http.StatusServiceUnavailable, "XMinioTablesCleanupBusy"), 1, false, "XMinioTablesCleanupBusy"},
+		{"aistor not initialized", aistorReply(http.StatusServiceUnavailable, "XMinioServerNotInitialized"), 2, false, ""},
+		{"aistor 500", aistorReply(http.StatusInternalServerError, "InternalError"), 1, true, "InternalError"},
+		{"aistor 503 SlowDown", aistorReply(http.StatusServiceUnavailable, "SlowDown"), 1, true, "SlowDown"},
+		{"aistor busy on a 502", aistorReply(http.StatusBadGateway, "XMinioTablesCleanupBusy"), 1, true, "XMinioTablesCleanupBusy"},
+		{"aistor not initialized on a 502", aistorReply(http.StatusBadGateway, "XMinioServerNotInitialized"), 1, true, "XMinioServerNotInitialized"},
+
+		// Answers a proxy could send.
+		{"dropped connection", cleanupReply{}, 1, true, ""},
+		{"gateway 408", cleanupReply{http.StatusRequestTimeout, `{"Code":"RequestTimeout","Message":"upstream timed out"}`, false, ""}, 1, true, "RequestTimeout"},
+		{"gateway 408 HTML", cleanupReply{http.StatusRequestTimeout, "<html>408 Request Time-out</html>", false, ""}, 1, true, ""},
+		{"gateway 400", cleanupReply{http.StatusBadRequest, `{"Code":"XMinioAdminInvalidRequest"}`, false, ""}, 1, true, "XMinioAdminInvalidRequest"},
+		{"gateway 403 HTML", cleanupReply{http.StatusForbidden, "<html>forbidden</html>", false, ""}, 1, true, ""},
+		{"gateway 429", cleanupReply{http.StatusTooManyRequests, `{"Code":"SlowDown"}`, false, ""}, 1, true, "SlowDown"},
+		{"gateway 503 with its own code", cleanupReply{http.StatusServiceUnavailable, `{"code":"ServiceUnavailable","message":"upstream connection lost"}`, false, ""}, 1, true, "ServiceUnavailable"},
+		{"gateway 503 without a body", cleanupReply{http.StatusServiceUnavailable, "", false, ""}, 1, true, ""},
+		{"gateway 502", cleanupReply{http.StatusBadGateway, "<html>bad gateway</html>", false, ""}, 1, true, ""},
+		{"gateway 504", cleanupReply{http.StatusGatewayTimeout, `{"Code":"GatewayTimeout"}`, false, ""}, 1, true, "GatewayTimeout"},
+		{"gateway 204", cleanupReply{http.StatusNoContent, "", false, ""}, 1, true, ""},
+		{"gateway 202", cleanupReply{http.StatusAccepted, `{"Code":"Accepted"}`, false, ""}, 1, true, ""},
+		{"busy without an id", cleanupReply{http.StatusServiceUnavailable, `{"Code":"XMinioTablesCleanupBusy"}`, false, ""}, 1, true, "XMinioTablesCleanupBusy"},
+		{"not initialized without an id", cleanupReply{http.StatusServiceUnavailable, `{"Code":"XMinioServerNotInitialized"}`, false, ""}, 1, true, "XMinioServerNotInitialized"},
+		{"id only in the body", withID(aistorReply(http.StatusBadRequest, "XMinioAdminInvalidRequest"), ""), 1, true, "XMinioAdminInvalidRequest"},
+		{"id only in the header", cleanupReply{http.StatusBadRequest, `{"Code":"XMinioAdminInvalidRequest"}`, false, cleanupRequestID}, 1, true, "XMinioAdminInvalidRequest"},
+		{"id mismatch", withID(aistorReply(http.StatusBadRequest, "XMinioAdminInvalidRequest"), otherID), 1, true, "XMinioAdminInvalidRequest"},
+		{"not initialized with an id mismatch", withID(aistorReply(http.StatusServiceUnavailable, "XMinioServerNotInitialized"), otherID), 1, true, "XMinioServerNotInitialized"},
+		{"matching id without a code", cleanupReply{http.StatusBadRequest, `{"RequestId":"` + cleanupRequestID + `"}`, false, cleanupRequestID}, 1, true, ""},
+		{"HTML with an id header", cleanupReply{http.StatusBadRequest, "<html>bad request</html>", false, cleanupRequestID}, 1, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setMaxRetry(t, 2)
-			srv, requests := cleanupScriptedServer(t, tc.first, cleanupReply{http.StatusOK, cleanupDoneStream, false})
+			srv, requests := cleanupScriptedServer(t, tc.first, cleanupReply{http.StatusOK, cleanupDoneStream, false, ""})
 
 			_, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{Prefixes: []string{"019/abc"}})
 			if n := requests.Load(); n != tc.requests {
@@ -446,14 +498,149 @@ func TestTablesCleanupDeleteIsNotRepeatedWhenItMayHaveRun(t *testing.T) {
 			if got := errors.Is(err, ErrTablesCleanupOutcomeUnknown); got != tc.unknown {
 				t.Errorf("err = %v, outcome unknown = %v, want %v", err, got, tc.unknown)
 			}
-			if tc.requests == 1 && err == nil {
+			if tc.requests == 2 {
+				if err != nil {
+					t.Fatalf("err = %v, want the repeat's summary", err)
+				}
+				return
+			}
+			if err == nil {
 				t.Fatal("a delete that was not repeated returned no error")
 			}
-			if tc.requests == 2 && err != nil {
-				t.Fatalf("err = %v, want the repeat's summary", err)
+			if tc.first.status == 0 {
+				return
+			}
+			var e ErrorResponse
+			if !errors.As(err, &e) || e.StatusCode != tc.first.status {
+				t.Fatalf("err = %#v, want the answer's ErrorResponse with status %d", err, tc.first.status)
+			}
+			if tc.code != "" && e.Code != tc.code {
+				t.Errorf("code = %q, want %q", e.Code, tc.code)
 			}
 		})
 	}
+}
+
+// A delete does not follow a redirect, which would send it again without the
+// retry policy deciding: the redirect is its answer, of unknown outcome.
+func TestTablesCleanupDeleteDoesNotFollowRedirects(t *testing.T) {
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			setMaxRetry(t, 2)
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.Copy(io.Discard, r.Body)
+				if requests.Add(1) == 1 {
+					http.Redirect(w, r, r.URL.String(), status)
+					return
+				}
+				io.WriteString(w, cleanupDoneStream)
+			}))
+			t.Cleanup(srv.Close)
+
+			_, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{Prefixes: []string{"019/abc"}})
+			if n := requests.Load(); n != 1 {
+				t.Errorf("the server received %d requests, want 1", n)
+			}
+			if !errors.Is(err, ErrTablesCleanupOutcomeUnknown) {
+				t.Errorf("err = %v, want ErrTablesCleanupOutcomeUnknown", err)
+			}
+			if e := ToErrorResponse(err); e.StatusCode != status {
+				t.Errorf("err = %v, want the %d answer", err, status)
+			}
+		})
+	}
+}
+
+// A 426 does not send a delete again on the previous admin API version unless
+// the retry policy repeats it, which it never does for a 426.
+func TestTablesCleanupDeleteDoesNotFallBackOnUpgradeRequired(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		first   cleanupReply
+		unknown bool
+	}{
+		{"gateway", cleanupReply{http.StatusUpgradeRequired, `{"Code":"UpgradeRequired"}`, false, ""}, true},
+		{"aistor", aistorReply(http.StatusUpgradeRequired, "XMinioAdminVersionMismatch"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setMaxRetry(t, 2)
+			var (
+				mu    sync.Mutex
+				paths []string
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.Copy(io.Discard, r.Body)
+				mu.Lock()
+				paths = append(paths, r.URL.Path)
+				first := len(paths) == 1
+				mu.Unlock()
+				if first {
+					if tc.first.id != "" {
+						w.Header().Set("X-Amz-Request-Id", tc.first.id)
+					}
+					w.WriteHeader(tc.first.status)
+					io.WriteString(w, tc.first.body)
+					return
+				}
+				io.WriteString(w, cleanupDoneStream)
+			}))
+			t.Cleanup(srv.Close)
+
+			_, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{Prefixes: []string{"019/abc"}})
+			mu.Lock()
+			defer mu.Unlock()
+			if len(paths) != 1 {
+				t.Errorf("the server received %v, want only the first request", paths)
+			}
+			if got := errors.Is(err, ErrTablesCleanupOutcomeUnknown); got != tc.unknown {
+				t.Errorf("err = %v, outcome unknown = %v, want %v", err, got, tc.unknown)
+			}
+			if e := ToErrorResponse(err); e.StatusCode != http.StatusUpgradeRequired {
+				t.Errorf("err = %v, want the 426", err)
+			}
+		})
+	}
+}
+
+// A delete the caller cancels while it waits for the answer may have run, and
+// one that found no server to connect to did not.
+func TestTablesCleanupDeleteCanceledOrRefused(t *testing.T) {
+	t.Run("canceled", func(t *testing.T) {
+		setMaxRetry(t, 2)
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			io.Copy(io.Discard, r.Body)
+			requests.Add(1)
+			<-r.Context().Done()
+		}))
+		t.Cleanup(srv.Close)
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+
+		var err error
+		for _, err = range testAdminClient(t, srv).TablesCleanup(ctx, "lakehouse", TablesCleanupOptions{Prefixes: []string{"019/abc"}}) {
+			if err != nil {
+				break
+			}
+		}
+		if !errors.Is(err, ErrTablesCleanupOutcomeUnknown) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("err = %v, want the context's error wrapped in ErrTablesCleanupOutcomeUnknown", err)
+		}
+		if n := requests.Load(); n != 1 {
+			t.Errorf("the server received %d requests, want 1", n)
+		}
+	})
+	t.Run("connection refused", func(t *testing.T) {
+		srv := httptest.NewServer(http.NotFoundHandler())
+		adm := testAdminClient(t, srv)
+		srv.Close()
+
+		_, err := collectTablesCleanup(t, adm, TablesCleanupOptions{Prefixes: []string{"019/abc"}})
+		if err == nil || errors.Is(err, ErrTablesCleanupOutcomeUnknown) {
+			t.Errorf("err = %v, want the dial error without ErrTablesCleanupOutcomeUnknown", err)
+		}
+	})
 }
 
 // An error answer whose body is cut off cannot show it came from AIStor before
@@ -461,13 +648,13 @@ func TestTablesCleanupDeleteIsNotRepeatedWhenItMayHaveRun(t *testing.T) {
 // listing is repeated.
 func TestTablesCleanupErrorBodyCutOff(t *testing.T) {
 	for _, first := range []cleanupReply{
-		{http.StatusBadGateway, "<html>bad gat", true},
-		{http.StatusGatewayTimeout, `{"Code":"GatewayTi`, true},
-		{http.StatusBadRequest, `{"Code":"XMinioAdminInv`, true},
+		{http.StatusBadGateway, "<html>bad gat", true, ""},
+		{http.StatusGatewayTimeout, `{"Code":"GatewayTi`, true, ""},
+		{http.StatusBadRequest, `{"Code":"XMinioAdminInv`, true, ""},
 	} {
 		t.Run(strconv.Itoa(first.status), func(t *testing.T) {
 			setMaxRetry(t, 2)
-			srv, requests := cleanupScriptedServer(t, first, cleanupReply{http.StatusOK, cleanupDoneStream, false})
+			srv, requests := cleanupScriptedServer(t, first, cleanupReply{http.StatusOK, cleanupDoneStream, false, ""})
 
 			_, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{Prefixes: []string{"019/abc"}})
 			if !errors.Is(err, ErrTablesCleanupOutcomeUnknown) {
@@ -493,7 +680,7 @@ func TestTablesCleanupErrorBodyCutOff(t *testing.T) {
 
 // The error a delete of unknown outcome wraps still carries the answer.
 func TestTablesCleanupOutcomeUnknownKeepsTheAnswer(t *testing.T) {
-	srv, _ := cleanupScriptedServer(t, cleanupReply{http.StatusGatewayTimeout, `{"Code":"GatewayTimeout","Message":"upstream timed out"}`, false})
+	srv, _ := cleanupScriptedServer(t, cleanupReply{http.StatusGatewayTimeout, `{"Code":"GatewayTimeout","Message":"upstream timed out"}`, false, ""})
 
 	_, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{Prefixes: []string{"019/abc"}})
 	if !errors.Is(err, ErrTablesCleanupOutcomeUnknown) {
@@ -506,10 +693,10 @@ func TestTablesCleanupOutcomeUnknownKeepsTheAnswer(t *testing.T) {
 
 // A listing changes nothing, so it keeps the default retries.
 func TestTablesCleanupListIsRepeated(t *testing.T) {
-	for _, first := range []cleanupReply{{}, {http.StatusBadGateway, "<html>bad gateway</html>", false}} {
+	for _, first := range []cleanupReply{{}, {http.StatusBadGateway, "<html>bad gateway</html>", false, ""}} {
 		t.Run(fmt.Sprint(first.status), func(t *testing.T) {
 			setMaxRetry(t, 2)
-			srv, requests := cleanupScriptedServer(t, first, cleanupReply{http.StatusOK, cleanupDoneStream, false})
+			srv, requests := cleanupScriptedServer(t, first, cleanupReply{http.StatusOK, cleanupDoneStream, false, ""})
 
 			if _, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{}); err != nil {
 				t.Fatal(err)
@@ -524,7 +711,17 @@ func TestTablesCleanupListIsRepeated(t *testing.T) {
 // The delete policy itself, including the attempts a test server cannot
 // produce: one that never got a connection.
 func TestTablesCleanupDeleteRetry(t *testing.T) {
-	resp := func(status int) *http.Response { return &http.Response{StatusCode: status} }
+	resp := func(status int, id string) *http.Response {
+		res := &http.Response{StatusCode: status, Header: make(http.Header)}
+		if id != "" {
+			res.Header.Set("X-Amz-Request-Id", id)
+		}
+		return res
+	}
+	const id = cleanupRequestID
+	aistor := func(code string) string {
+		return `{"Code":"` + code + `","RequestId":"` + id + `"}`
+	}
 	dialErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("no route to host")}
 	for _, tc := range []struct {
 		name    string
@@ -538,20 +735,31 @@ func TestTablesCleanupDeleteRetry(t *testing.T) {
 		{"failed dial", nil, "", dialErr, true, false},
 		{"dropped after sending", nil, "", io.ErrUnexpectedEOF, false, true},
 		{"context ended after sending", nil, "", context.Canceled, false, true},
-		{"502 with a code", resp(http.StatusBadGateway), `{"Code":"XMinioServerNotInitialized"}`, nil, false, true},
-		{"504", resp(http.StatusGatewayTimeout), "", nil, false, true},
-		{"not JSON", resp(http.StatusServiceUnavailable), "<html>", nil, false, true},
-		{"JSON without a code", resp(http.StatusServiceUnavailable), `{"message":"no healthy upstream"}`, nil, false, true},
-		{"5xx RequestTimeout", resp(http.StatusServiceUnavailable), `{"Code":"RequestTimeout"}`, nil, false, true},
-		{"gateway 503 with its own code", resp(http.StatusServiceUnavailable), `{"code":"ServiceUnavailable"}`, nil, false, true},
-		{"500 with a code", resp(http.StatusInternalServerError), `{"Code":"InternalError"}`, nil, false, true},
-		{"busy behind a 502", resp(http.StatusBadGateway), `{"Code":"XMinioTablesCleanupBusy"}`, nil, false, true},
-		{"3xx", resp(http.StatusMultipleChoices), "", nil, false, true},
-		{"server not initialized", resp(http.StatusServiceUnavailable), `{"Code":"XMinioServerNotInitialized"}`, nil, true, false},
-		{"4xx RequestTimeout", resp(http.StatusRequestTimeout), `{"Code":"RequestTimeout"}`, nil, false, false},
-		{"4xx not JSON", resp(http.StatusRequestEntityTooLarge), "<html>too large</html>", nil, false, false},
-		{"busy", resp(http.StatusServiceUnavailable), `{"Code":"XMinioTablesCleanupBusy"}`, nil, false, false},
-		{"refused", resp(http.StatusConflict), `{"Code":"XMinioTablesCleanupUnverifiable"}`, nil, false, false},
+
+		{"aistor not initialized", resp(http.StatusServiceUnavailable, id), aistor("XMinioServerNotInitialized"), nil, true, false},
+		{"aistor busy", resp(http.StatusServiceUnavailable, id), aistor("XMinioTablesCleanupBusy"), nil, false, false},
+		{"aistor 400", resp(http.StatusBadRequest, id), aistor("XMinioAdminInvalidRequest"), nil, false, false},
+		{"aistor 403", resp(http.StatusForbidden, id), aistor("AccessDenied"), nil, false, false},
+		{"aistor 408", resp(http.StatusRequestTimeout, id), aistor("RequestTimeout"), nil, false, false},
+		{"aistor 409", resp(http.StatusConflict, id), aistor("XMinioTablesCleanupUnverifiable"), nil, false, false},
+		{"aistor XML 403", resp(http.StatusForbidden, id), "<Error><Code>RequestTimeTooSkewed</Code><RequestId>" + id + "</RequestId></Error>", nil, false, false},
+		{"aistor 500", resp(http.StatusInternalServerError, id), aistor("InternalError"), nil, false, true},
+		{"aistor 503 SlowDown", resp(http.StatusServiceUnavailable, id), aistor("SlowDown"), nil, false, true},
+		{"aistor busy on a 502", resp(http.StatusBadGateway, id), aistor("XMinioTablesCleanupBusy"), nil, false, true},
+		{"aistor 3xx", resp(http.StatusMultipleChoices, id), aistor("Redirect"), nil, false, true},
+
+		{"gateway 408", resp(http.StatusRequestTimeout, ""), `{"Code":"RequestTimeout"}`, nil, false, true},
+		{"gateway 4xx not JSON", resp(http.StatusRequestEntityTooLarge, ""), "<html>too large</html>", nil, false, true},
+		{"gateway 429", resp(http.StatusTooManyRequests, ""), `{"Code":"SlowDown"}`, nil, false, true},
+		{"gateway 503 with its own code", resp(http.StatusServiceUnavailable, ""), `{"code":"ServiceUnavailable"}`, nil, false, true},
+		{"gateway 504", resp(http.StatusGatewayTimeout, ""), "", nil, false, true},
+		{"gateway 3xx", resp(http.StatusTemporaryRedirect, ""), "", nil, false, true},
+		{"busy without an id", resp(http.StatusServiceUnavailable, ""), `{"Code":"XMinioTablesCleanupBusy"}`, nil, false, true},
+		{"not initialized without an id", resp(http.StatusServiceUnavailable, ""), `{"Code":"XMinioServerNotInitialized"}`, nil, false, true},
+		{"id mismatch", resp(http.StatusBadRequest, "18A2F6D3C1B0FFFF"), aistor("XMinioAdminInvalidRequest"), nil, false, true},
+		{"id only in the header", resp(http.StatusBadRequest, id), `{"Code":"XMinioAdminInvalidRequest"}`, nil, false, true},
+		{"matching id without a code", resp(http.StatusBadRequest, id), `{"RequestId":"` + id + `"}`, nil, false, true},
+		{"not JSON with an id header", resp(http.StatusBadRequest, id), "<html>", nil, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var r tablesCleanupDeleteRetry
@@ -566,7 +774,7 @@ func TestTablesCleanupDeleteRetry(t *testing.T) {
 // the last read error is returned once the retries run out.
 func TestTablesCleanupEveryErrorBodyCutOff(t *testing.T) {
 	setMaxRetry(t, 2)
-	srv, requests := cleanupScriptedServer(t, cleanupReply{http.StatusBadGateway, "<html>bad gat", true})
+	srv, requests := cleanupScriptedServer(t, cleanupReply{http.StatusBadGateway, "<html>bad gat", true, ""})
 
 	_, err := collectTablesCleanup(t, testAdminClient(t, srv), TablesCleanupOptions{})
 	if !errors.Is(err, io.ErrUnexpectedEOF) {

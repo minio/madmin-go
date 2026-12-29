@@ -20,6 +20,7 @@
 package madmin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -153,9 +154,9 @@ var errTablesCleanupTruncated = fmt.Errorf("tables cleanup stream ended before i
 
 // ErrTablesCleanupOutcomeUnknown wraps the error of a delete that may have run
 // on the server: the request was sent, and AIStor's answer did not arrive in
-// full, either because the answer may not have come from AIStor itself or
-// because its stream ended before the summary. An error event in the stream also wraps it, as the
-// delete may have removed prefixes before it.
+// full, either because the answer did not prove it came from AIStor or
+// because its stream ended before the summary. An error event in the stream
+// also wraps it, as the delete may have removed prefixes before it.
 // The delete is not sent again; listing the warehouse shows what is left, and
 // naming those prefixes again finishes them.
 var ErrTablesCleanupOutcomeUnknown = errors.New("tables cleanup: the delete may have run")
@@ -179,17 +180,16 @@ func retryTablesCleanup(res *http.Response, body []byte, err error) bool {
 // routes a request, while it starts.
 const tablesCleanupNotInitializedCode = "XMinioServerNotInitialized"
 
-// tablesCleanupDeleteRetry is the retry policy of a delete. A delete changes
-// nothing before its stream starts, so an error AIStor answers with means it
-// did not run. But a proxy between the client and AIStor can answer with any
-// status and body, even JSON with a code of its own, after it lost AIStor's
-// answer to a delete that ran. So an answer shows the delete did not run only
-// when no proxy sends it after forwarding the request: a 4xx, which refuses
-// the request itself, or an error code only AIStor sends before acting. Any
-// other answer, and any attempt that was sent and got none, may have deleted
-// prefixes, and repeating it would report only what the repeat found, so it
-// ends the call with unknown set. A delete is repeated only when it was not
-// sent, or AIStor was still starting.
+// tablesCleanupDeleteRetry is the retry policy of a delete. AIStor changes
+// nothing before its stream starts, so an error it answers with means the
+// delete did not run. But a proxy between the client and AIStor can answer
+// with any status and body after it forwarded the request, so an answer is
+// taken as AIStor's only when tablesCleanupAIStorError proves it. AIStor's
+// 4xx, or its busy answer, ends the call with that error, and AIStor still
+// starting repeats the delete. Any other answer, and an attempt that was sent
+// and got none, may have deleted prefixes, and repeating it would report only
+// what the repeat found, so it ends the call with unknown set. A delete that
+// was not sent is repeated.
 type tablesCleanupDeleteRetry struct {
 	unknown bool
 }
@@ -204,19 +204,37 @@ func (r *tablesCleanupDeleteRetry) next(res *http.Response, body []byte, err err
 		r.unknown = true
 		return false
 	}
-	var e ErrorResponse
-	_ = json.Unmarshal(body, &e)
+	e, ok := tablesCleanupAIStorError(res, body)
 	// AIStor sends both of its codes with 503.
-	aistor := res.StatusCode == http.StatusServiceUnavailable
+	unavailable := res.StatusCode == http.StatusServiceUnavailable
 	switch {
-	case aistor && e.Code == tablesCleanupNotInitializedCode:
+	case !ok:
+		r.unknown = true
+	case unavailable && e.Code == tablesCleanupNotInitializedCode:
 		return true
-	case aistor && e.Code == tablesCleanupBusyCode:
+	case unavailable && e.Code == tablesCleanupBusyCode:
 	case res.StatusCode >= 400 && res.StatusCode < 500:
 	default:
 		r.unknown = true
 	}
 	return false
+}
+
+// tablesCleanupAIStorError decodes an error answer and reports whether AIStor
+// wrote it: it carries a code and the request id of the X-Amz-Request-Id
+// header, which AIStor sets on every request it routes, before any check can
+// refuse it. A proxy that answers on its own does not put that id in its body.
+func tablesCleanupAIStorError(res *http.Response, body []byte) (ErrorResponse, bool) {
+	id := res.Header.Get("X-Amz-Request-Id")
+	if id == "" {
+		return ErrorResponse{}, false
+	}
+	var e ErrorResponse
+	answer := &http.Response{Body: io.NopCloser(bytes.NewReader(body))}
+	if err := decodeErrorResponse(answer, &e, &e); err != nil {
+		return ErrorResponse{}, false
+	}
+	return e, e.Code != "" && e.RequestID == id
 }
 
 // TablesCleanup lists the prefixes of a warehouse bucket that no table,

@@ -2425,7 +2425,7 @@ func filesBool(b bool) *bool {
 // the retries run out, instead of a nil response and no error.
 func TestFilesWriteEveryErrorBodyCutOff(t *testing.T) {
 	setMaxRetry(t, 2)
-	server, requests := cleanupScriptedServer(t, cleanupReply{http.StatusBadGateway, "<html>bad gat", true})
+	server, requests := cleanupScriptedServer(t, cleanupReply{http.StatusBadGateway, "<html>bad gat", true, ""})
 
 	_, err := newFilesExportsTestClient(t, server.URL).SetFilesExportQuota(context.Background(), "carol", "5f2a91", 1)
 	if !errors.Is(err, io.ErrUnexpectedEOF) {
