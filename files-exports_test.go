@@ -1757,7 +1757,7 @@ func TestRemoveFilesExportAlreadyRemoved(t *testing.T) {
 // read, which would leave the caller without the generation every write
 // needs. A read, edit and write cycle sends each back unchanged.
 func TestFilesExportKeepsUnknownRuleValues(t *testing.T) {
-	const rules = `[{"clients": ["10.1.2.0/24"], "accessType": "ro", "squash": "all"},
+	const rules = `[{"clients": ["10.1.2.0/24"], "accessType": "ro", "suid": "all"},
     {"clients": ["~ldap:ops"], "accessType": "rwx"}]`
 	server, _ := newFilesJSONServer(t, http.StatusOK, `{"name": "carol", "exportID": 104, "generation": "5f2c44",
   "accessRules": `+rules+`}`)
@@ -1791,7 +1791,7 @@ func TestFilesExportKeepsUnknownRuleValues(t *testing.T) {
 		t.Fatalf("SetFilesExportAccess: %v", err)
 	}
 	want := `{"rules":[{"clients":["10.9.9.9"],"accessType":"none"},` +
-		`{"accessType":"ro","clients":["10.1.2.0/24"],"squash":"all"},` +
+		`{"accessType":"ro","clients":["10.1.2.0/24"],"suid":"all"},` +
 		`{"clients":["~ldap:ops"],"accessType":"rwx"}]}`
 	if body := string((*seen)[0].body); body != want {
 		t.Errorf("body = %s, want %s", body, want)

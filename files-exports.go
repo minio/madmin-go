@@ -523,7 +523,7 @@ const (
 )
 
 // FilesSquash says which client users an export maps to the anonymous user. It
-// applies to every client of the export.
+// applies to every client no access rule with a Squash of its own matches.
 type FilesSquash string
 
 // The squash modes.
@@ -598,6 +598,8 @@ type FilesExport struct {
 	// AccessType is the default access for an export with no access rules.
 	AccessType FilesAccessType `json:"accessType,omitempty"`
 
+	// Squash applies to a client whose access rule sets no Squash, and to
+	// every client of an export with no rules.
 	Squash FilesSquash `json:"squash,omitempty"`
 
 	// Sec is the security flavors the export accepts from a client whose
@@ -842,7 +844,8 @@ type FilesExportSpec struct {
 	// AccessType defaults to FilesAccessRW.
 	AccessType FilesAccessType `json:"accessType,omitempty"`
 
-	// Squash defaults to FilesSquashRoot.
+	// Squash defaults to FilesSquashRoot. It applies to a client whose access
+	// rule sets no Squash, and to every client of an export with no rules.
 	Squash FilesSquash `json:"squash,omitempty"`
 
 	// Sec is the security flavors the export accepts from a client whose
@@ -865,7 +868,9 @@ type FilesExportSpec struct {
 	RootDirMode *uint32 `json:"rootDirMode,omitempty"`
 
 	// AnonUID and AnonGID are the ids a squashed user becomes. Each defaults
-	// to 65534 and may not be 0. Under FilesSquashNone both are refused.
+	// to 65534 and may not be 0. Under FilesSquashNone they apply only to a
+	// client whose access rule sets a Squash of its own; an AIStor that does
+	// not support one refuses both.
 	AnonUID *uint32 `json:"anonUid,omitempty"`
 	AnonGID *uint32 `json:"anonGid,omitempty"`
 
