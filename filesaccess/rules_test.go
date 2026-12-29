@@ -99,8 +99,8 @@ func TestParseErrors(t *testing.T) {
 		`rules.txt:3: "10.1.2.3/16" has host bits set; did you mean "10.1.0.0/16"?`,
 		`rules.txt:5: "10.20.4.7/32" (10.20.4.7) already appears on line 1; this rule can never match it`,
 		`rules.txt:6: "RW" is not an access type; want rw, ro or none`,
-		`rules.txt:7: want two fields, CLIENTS then ACCESS; found only "b.example.com"`,
-		`rules.txt:8: want two fields, CLIENTS then ACCESS; found 3 (client specifications are joined by commas, with no spaces)`,
+		`rules.txt:7: want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE; found only "b.example.com"`,
+		`rules.txt:8: want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE; found 3 fields with ACCESS third (client specifications are joined by commas, with no spaces)`,
 		`rules.txt:9: empty client specification`,
 		`rules.txt:10: byte 0xc3 is not ASCII; a rules file is ASCII text`,
 		`rules.txt:11: control character 0x01 is not allowed; a rules file is ASCII text`,
@@ -402,7 +402,7 @@ func TestRulesJSONErrors(t *testing.T) {
 			{"clients":[],"accessType":"ro"},
 			{"accessType":"ro"},
 			{"clients":["a.example.com"]},
-			{"clients":["b.example.com"],"accessType":"ro","squash":"all"}
+			{"clients":["b.example.com"],"accessType":"ro","suid":"all"}
 		]`, []string{
 			`rule 1: "10.1.2.3/16" has host bits set`,
 			`rule 1: "0.0.0.0" is read by Ganesha as every client`,
@@ -410,7 +410,7 @@ func TestRulesJSONErrors(t *testing.T) {
 			"rule 3: a rule names at least one client",
 			"rule 4: a rule names at least one client",
 			"rule 5: a rule needs an accessType",
-			`rule 6: unknown member "squash"`,
+			`rule 6: unknown member "suid"`,
 		}},
 		{"duplicate", `[
 			{"clients":["10.1.2.7"],"accessType":"none"},
@@ -507,8 +507,8 @@ func TestRuleJSONKeepsUnknownValues(t *testing.T) {
 		want string
 	}{
 		{
-			"member", `{"clients":["10.1.2.0/24"],"accessType":"ro","squash":"all"}`,
-			`{"accessType":"ro","clients":["10.1.2.0/24"],"squash":"all"}`,
+			"member", `{"clients":["10.1.2.0/24"],"accessType":"ro","suid":"all"}`,
+			`{"accessType":"ro","clients":["10.1.2.0/24"],"suid":"all"}`,
 		},
 		{
 			"nested member", `{"clients":["*"],"accessType":"rw","limits":{"ops":[1,2]}}`,
@@ -589,11 +589,11 @@ func TestRuleEqualUnknownMembers(t *testing.T) {
 		}
 		return rule
 	}
-	a := decode(`{"clients":["*"],"accessType":"rw","squash":"all"}`)
-	if !a.Equal(decode(`{"squash":"all","accessType":"rw","clients":["*"]}`)) {
+	a := decode(`{"clients":["*"],"accessType":"rw","suid":"all"}`)
+	if !a.Equal(decode(`{"suid":"all","accessType":"rw","clients":["*"]}`)) {
 		t.Error("rules differing only in member order are not Equal")
 	}
-	if a.Equal(decode(`{"clients":["*"],"accessType":"rw","squash":"root"}`)) ||
+	if a.Equal(decode(`{"clients":["*"],"accessType":"rw","suid":"root"}`)) ||
 		a.Equal(decode(`{"clients":["*"],"accessType":"rw"}`)) {
 		t.Error("rules with different unknown members are Equal")
 	}
@@ -601,8 +601,8 @@ func TestRuleEqualUnknownMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.extra["squash"] = json.RawMessage(`"none"`)
-	if got := rules.All()[0]; !got.Equal(decode(`{"clients":["*"],"accessType":"rw","squash":"all"}`)) {
+	a.extra["suid"] = json.RawMessage(`"none"`)
+	if got := rules.All()[0]; !got.Equal(decode(`{"clients":["*"],"accessType":"rw","suid":"all"}`)) {
 		t.Errorf("NewRules shares the caller's members: %+v", got)
 	}
 }

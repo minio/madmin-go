@@ -78,12 +78,16 @@ func (e LineErrors) Error() string {
 // text rule may start with '[', as a hostname pattern does, but no pattern
 // class starts with '{' or ']'.
 //
-// A rule line holds two fields separated by spaces or tabs: CLIENTS, one or
-// more client specifications joined by commas, then ACCESS, which is rw, ro
-// or none. '#' starts a comment that runs to the end of the line. Blank lines
-// and comment-only lines are skipped, and so are leading and trailing spaces
-// and tabs. Lines end in LF or CRLF. The text is ASCII, and any other byte,
-// or a control character other than a tab, is refused.
+// A rule line holds two to four fields separated by spaces or tabs: CLIENTS,
+// one or more client specifications joined by commas, then ACCESS, which is
+// rw, ro or none, then optionally SECURITY, then optionally squash=MODE.
+// SECURITY joins with commas, in any order, the security flavors the clients
+// may use (sys, krb5, krb5i, krb5p) and at most one transport security they
+// must use (tls, mtls). MODE is root, none or all; a rule with access none may
+// not set one. '#' starts a comment that runs to the end of the line. Blank
+// lines and comment-only lines are skipped, and so are leading and trailing
+// spaces and tabs. Lines end in LF or CRLF. The text is ASCII, and any other
+// byte, or a control character other than a tab, is refused.
 //
 // The rules are in evaluation order: the first rule line is rule 1. The file
 // holds 1 to MaxRules rules, and no client specification appears twice,
@@ -231,15 +235,33 @@ func parseLine(text string, line int, seen map[Client]int, fail func(string, ...
 		text = text[:i]
 	}
 	fields := strings.FieldsFunc(text, func(r rune) bool { return r == ' ' || r == '\t' })
+	const want = "want CLIENTS then ACCESS, and optionally SECURITY and squash=MODE"
+	n := len(fields)
+	var squashField string
+	if n > 1 && strings.HasPrefix(fields[n-1], squashPrefix) {
+		squashField, fields = fields[n-1], fields[:n-1]
+	}
 	switch len(fields) {
 	case 0:
 		return Rule{}, false
 	case 1:
-		fail("want two fields, CLIENTS then ACCESS; found only %q", fields[0])
+		if squashField != "" {
+			fail(want+"; found no ACCESS before %q", squashField)
+			return Rule{}, false
+		}
+		fail(want+"; found only %q", fields[0])
 		return Rule{}, false
 	case 2:
+	case 3:
+		// "a, b rw" splits the client list: ACCESS comes third, not second.
+		if _, err := ParseAccess(fields[1]); err != nil {
+			if _, err := ParseAccess(fields[2]); err == nil {
+				fail(want+"; found %d fields with ACCESS third (client specifications are joined by commas, with no spaces)", n)
+				return Rule{}, false
+			}
+		}
 	default:
-		fail("want two fields, CLIENTS then ACCESS; found %d (client specifications are joined by commas, with no spaces)", len(fields))
+		fail(want+"; found %d fields (client specifications, and SECURITY words, are joined by commas, with no spaces, and squash=MODE comes last)", n)
 		return Rule{}, false
 	}
 
@@ -248,6 +270,29 @@ func parseLine(text string, line int, seen map[Client]int, fail func(string, ...
 	if err != nil {
 		fail("%v", err)
 		valid = false
+	}
+	var (
+		sec  []Flavor
+		xprt XprtSec
+	)
+	if len(fields) == 3 {
+		var errs []error
+		sec, xprt, errs = parseSecurity(fields[2])
+		for _, err := range errs {
+			fail("%v", err)
+			valid = false
+		}
+	}
+	var squash Squash
+	if squashField != "" {
+		squash, err = ParseSquash(strings.TrimPrefix(squashField, squashPrefix))
+		if err == nil {
+			err = checkSquash(access, squash)
+		}
+		if err != nil {
+			fail("%v", err)
+			valid = false
+		}
 	}
 	var clients []Client
 	for spec := range strings.SplitSeq(fields[0], ",") {
@@ -268,7 +313,7 @@ func parseLine(text string, line int, seen map[Client]int, fail func(string, ...
 	if !valid {
 		return Rule{}, false
 	}
-	return Rule{Clients: clients, Access: access}, true
+	return Rule{Clients: clients, Access: access, Sec: sec, XprtSec: xprt, Squash: squash}, true
 }
 
 // describe quotes a specification as written, adding its normalized form
@@ -280,15 +325,16 @@ func describe(spec string, c Client) string {
 	return fmt.Sprintf("%q (%s)", spec, c.String())
 }
 
-// ruleGap is the space between the CLIENTS and ACCESS columns of a printed
-// rules file.
+// ruleGap is the space between the columns of a printed rules file.
 const ruleGap = 4
 
 // Format prints rules as a rules file. header, when not empty, is printed
 // first as a comment, one comment line per line of header; a byte a rules
 // file may not hold is printed as '?'. Each rule follows on its own line, in
 // evaluation order, with every specification in normalized form and the
-// CLIENTS column aligned.
+// CLIENTS and ACCESS columns aligned. A rule that sets a security flavor or a
+// transport security has them in a third SECURITY column, and one that sets a
+// squash ends with squash=MODE.
 //
 // Format takes a []Rule rather than Rules so it prints any list, including
 // an empty one, which yields the header alone. It checks each rule on its
@@ -301,8 +347,10 @@ const ruleGap = 4
 // header alone that an empty list prints.
 func Format(w io.Writer, header string, rules []Rule) error {
 	clients := make([]string, len(rules))
-	width := 0
+	security := make([]string, len(rules))
+	width, accessWidth, securityWidth := 0, 0, 0
 	for i, rule := range rules {
+		accessWidth = max(accessWidth, len(rule.Access))
 		if err := rule.check(); err != nil {
 			return fmt.Errorf("rule %d: %w", i+1, err)
 		}
@@ -315,6 +363,8 @@ func Format(w io.Writer, header string, rules []Rule) error {
 		}
 		clients[i] = strings.Join(names, ",")
 		width = max(width, len(clients[i]))
+		security[i] = formatSecurity(rule.Sec, rule.XprtSec)
+		securityWidth = max(securityWidth, len(security[i]))
 	}
 
 	var sb strings.Builder
@@ -325,8 +375,17 @@ func Format(w io.Writer, header string, rules []Rule) error {
 			sb.WriteByte('\n')
 		}
 	}
+	gap := strings.Repeat(" ", ruleGap)
 	for i, rule := range rules {
-		fmt.Fprintf(&sb, "%-*s%*s%s\n", width, clients[i], ruleGap, "", rule.Access)
+		line := fmt.Sprintf("%-*s%s%-*s", width, clients[i], gap, accessWidth, rule.Access)
+		if securityWidth > 0 {
+			line += fmt.Sprintf("%s%-*s", gap, securityWidth, security[i])
+		}
+		if rule.Squash != "" {
+			line += gap + squashPrefix + rule.Squash.String()
+		}
+		sb.WriteString(strings.TrimRight(line, " "))
+		sb.WriteByte('\n')
 	}
 	_, err := io.WriteString(w, sb.String())
 	return err
