@@ -72,6 +72,18 @@ func (z *LicenseInfo) DecodeMsg(dc *msgp.Reader) (err error) {
 				err = msgp.WrapError(err, "APIKey")
 				return
 			}
+		case "GracePeriod":
+			z.GracePeriod, err = dc.ReadDuration()
+			if err != nil {
+				err = msgp.WrapError(err, "GracePeriod")
+				return
+			}
+		case "ReadonlyPeriod":
+			z.ReadonlyPeriod, err = dc.ReadDuration()
+			if err != nil {
+				err = msgp.WrapError(err, "ReadonlyPeriod")
+				return
+			}
 		case "Nodes":
 			z.Nodes, err = dc.ReadInt()
 			if err != nil {
@@ -103,9 +115,9 @@ func (z *LicenseInfo) DecodeMsg(dc *msgp.Reader) (err error) {
 
 // EncodeMsg implements msgp.Encodable
 func (z *LicenseInfo) EncodeMsg(en *msgp.Writer) (err error) {
-	// map header, size 11
+	// map header, size 13
 	// write "ID"
-	err = en.Append(0x8b, 0xa2, 0x49, 0x44)
+	err = en.Append(0x8d, 0xa2, 0x49, 0x44)
 	if err != nil {
 		return
 	}
@@ -184,6 +196,26 @@ func (z *LicenseInfo) EncodeMsg(en *msgp.Writer) (err error) {
 		err = msgp.WrapError(err, "APIKey")
 		return
 	}
+	// write "GracePeriod"
+	err = en.Append(0xab, 0x47, 0x72, 0x61, 0x63, 0x65, 0x50, 0x65, 0x72, 0x69, 0x6f, 0x64)
+	if err != nil {
+		return
+	}
+	err = en.WriteDuration(z.GracePeriod)
+	if err != nil {
+		err = msgp.WrapError(err, "GracePeriod")
+		return
+	}
+	// write "ReadonlyPeriod"
+	err = en.Append(0xae, 0x52, 0x65, 0x61, 0x64, 0x6f, 0x6e, 0x6c, 0x79, 0x50, 0x65, 0x72, 0x69, 0x6f, 0x64)
+	if err != nil {
+		return
+	}
+	err = en.WriteDuration(z.ReadonlyPeriod)
+	if err != nil {
+		err = msgp.WrapError(err, "ReadonlyPeriod")
+		return
+	}
 	// write "Nodes"
 	err = en.Append(0xa5, 0x4e, 0x6f, 0x64, 0x65, 0x73)
 	if err != nil {
@@ -220,9 +252,9 @@ func (z *LicenseInfo) EncodeMsg(en *msgp.Writer) (err error) {
 // MarshalMsg implements msgp.Marshaler
 func (z *LicenseInfo) MarshalMsg(b []byte) (o []byte, err error) {
 	o = msgp.Require(b, z.Msgsize())
-	// map header, size 11
+	// map header, size 13
 	// string "ID"
-	o = append(o, 0x8b, 0xa2, 0x49, 0x44)
+	o = append(o, 0x8d, 0xa2, 0x49, 0x44)
 	o = msgp.AppendString(o, z.ID)
 	// string "Organization"
 	o = append(o, 0xac, 0x4f, 0x72, 0x67, 0x61, 0x6e, 0x69, 0x7a, 0x61, 0x74, 0x69, 0x6f, 0x6e)
@@ -245,6 +277,12 @@ func (z *LicenseInfo) MarshalMsg(b []byte) (o []byte, err error) {
 	// string "APIKey"
 	o = append(o, 0xa6, 0x41, 0x50, 0x49, 0x4b, 0x65, 0x79)
 	o = msgp.AppendString(o, z.APIKey)
+	// string "GracePeriod"
+	o = append(o, 0xab, 0x47, 0x72, 0x61, 0x63, 0x65, 0x50, 0x65, 0x72, 0x69, 0x6f, 0x64)
+	o = msgp.AppendDuration(o, z.GracePeriod)
+	// string "ReadonlyPeriod"
+	o = append(o, 0xae, 0x52, 0x65, 0x61, 0x64, 0x6f, 0x6e, 0x6c, 0x79, 0x50, 0x65, 0x72, 0x69, 0x6f, 0x64)
+	o = msgp.AppendDuration(o, z.ReadonlyPeriod)
 	// string "Nodes"
 	o = append(o, 0xa5, 0x4e, 0x6f, 0x64, 0x65, 0x73)
 	o = msgp.AppendInt(o, z.Nodes)
@@ -323,6 +361,18 @@ func (z *LicenseInfo) UnmarshalMsg(bts []byte) (o []byte, err error) {
 				err = msgp.WrapError(err, "APIKey")
 				return
 			}
+		case "GracePeriod":
+			z.GracePeriod, bts, err = msgp.ReadDurationBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "GracePeriod")
+				return
+			}
+		case "ReadonlyPeriod":
+			z.ReadonlyPeriod, bts, err = msgp.ReadDurationBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "ReadonlyPeriod")
+				return
+			}
 		case "Nodes":
 			z.Nodes, bts, err = msgp.ReadIntBytes(bts)
 			if err != nil {
@@ -355,6 +405,6 @@ func (z *LicenseInfo) UnmarshalMsg(bts []byte) (o []byte, err error) {
 
 // Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
 func (z *LicenseInfo) Msgsize() (s int) {
-	s = 1 + 3 + msgp.StringPrefixSize + len(z.ID) + 13 + msgp.StringPrefixSize + len(z.Organization) + 5 + msgp.StringPrefixSize + len(z.Plan) + 11 + msgp.Uint64Size + 9 + msgp.TimeSize + 10 + msgp.TimeSize + 6 + msgp.BoolSize + 7 + msgp.StringPrefixSize + len(z.APIKey) + 6 + msgp.IntSize + 8 + msgp.StringPrefixSize + len(z.Product) + 7 + msgp.IntSize
+	s = 1 + 3 + msgp.StringPrefixSize + len(z.ID) + 13 + msgp.StringPrefixSize + len(z.Organization) + 5 + msgp.StringPrefixSize + len(z.Plan) + 11 + msgp.Uint64Size + 9 + msgp.TimeSize + 10 + msgp.TimeSize + 6 + msgp.BoolSize + 7 + msgp.StringPrefixSize + len(z.APIKey) + 12 + msgp.DurationSize + 15 + msgp.DurationSize + 6 + msgp.IntSize + 8 + msgp.StringPrefixSize + len(z.Product) + 7 + msgp.IntSize
 	return
 }
