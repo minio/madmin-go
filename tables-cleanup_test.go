@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,7 +64,7 @@ func cleanupQuery(t *testing.T, raw string) url.Values {
 // and returns the streamed events in order.
 func TestTablesCleanupListSendsDryRun(t *testing.T) {
 	srv, rec := sharingTestServer(t, http.StatusOK,
-		`{"candidate":{"prefix":"019/abc","class":"tombstoned","reason":"drop","objects":3,"writtenAfterTombstone":true}}`+"\n"+
+		`{"candidate":{"prefix":"019/abc","class":"tombstoned","reason":"drop","objects":3,"writtenAfterTombstone":true,"nested":[{"prefix":"019/abc/archive","class":"foreign","writtenAfterTombstone":true}],"nestedTruncated":true}}`+"\n"+
 			`{"skipped":{"prefix":"hive/t","reason":"referenced by table sales.copy"}}`+"\n"+
 			`{"summary":{"warehouse":"lakehouse","dryRun":true,"candidates":1,"skipped":1}}`+"\n")
 
@@ -85,6 +86,7 @@ func TestTablesCleanupListSendsDryRun(t *testing.T) {
 		t.Errorf("a listing sends no body, got %q", rec.body)
 	}
 	if len(events) != 3 || events[0].Candidate == nil || events[0].Candidate.Prefix != "019/abc" || !events[0].Candidate.WrittenAfterTombstone ||
+		!slices.Equal(events[0].Candidate.Nested, []TablesCleanupNested{{Prefix: "019/abc/archive", Class: TablesCleanupClassForeign, WrittenAfterTombstone: true}}) || !events[0].Candidate.NestedTruncated ||
 		events[1].Skipped == nil || events[2].Summary == nil || !events[2].Summary.DryRun {
 		t.Fatalf("events = %+v", events)
 	}

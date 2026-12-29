@@ -57,6 +57,18 @@ type TablesCleanupCandidate struct {
 	// modified after its tombstone's deletedAt: another catalog may still
 	// write there.
 	WrittenAfterTombstone bool `json:"writtenAfterTombstone,omitempty"`
+
+	// Nested names the table locations inside the prefix, which a delete
+	// removes with it, up to 100; NestedTruncated is set when there are more.
+	Nested          []TablesCleanupNested `json:"nested,omitempty"`
+	NestedTruncated bool                  `json:"nestedTruncated,omitempty"`
+}
+
+// TablesCleanupNested is a table location inside a candidate prefix.
+type TablesCleanupNested struct {
+	Prefix                string `json:"prefix"`
+	Class                 string `json:"class"`
+	WrittenAfterTombstone bool   `json:"writtenAfterTombstone,omitempty"`
 }
 
 // TablesCleanupSkipped is a prefix the cleanup left alone, and why.
