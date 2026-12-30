@@ -345,11 +345,13 @@ type GroupPolicyEntities struct {
 	Policies []string `json:"policies"`
 }
 
-// PolicyEntities - policy -> user+group mapping
+// PolicyEntities - policy -> user+group+role mapping
 type PolicyEntities struct {
 	Policy string   `json:"policy"`
 	Users  []string `json:"users"`
 	Groups []string `json:"groups"`
+	// Roles holds the names of the roles that list the policy.
+	Roles []string `json:"roles,omitempty"`
 }
 
 // PolicyEntitiesQuery - contains request info for policy entities query.
